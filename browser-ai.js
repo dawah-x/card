@@ -4627,6 +4627,7 @@
       const docScores = new Float32Array(N);
       const docMatchedIdf = new Float32Array(N);
       const docTitleMatchedIdf = new Float32Array(N);
+      const docMatchedGroups = new Int32Array(N); // v24.2 fix: how many concept groups each doc matches
       let totalCoreIdf = 0;
 
       for (const grp of conceptGroups) {
@@ -4639,7 +4640,9 @@
           const tShard = await fetchWithFallback(`search/t${String(shardOf(pt, this.titlesMeta.shards)).padStart(2, '0')}.json`);
           for (const k in tShard) {
             const ks = stemBn(k);
-            if (grp.terms.has(ks) || grp.terms.has(k) || ([...pt].length >= 4 && k.startsWith(pt))) {
+            // v24.2 fix: removed loose startsWith(pt) matching. Only exact stem match
+            // or exact key match — prevents unrelated docs sharing a prefix from matching.
+            if (grp.terms.has(ks) || grp.terms.has(k)) {
               const ids = decodeIds(tShard[k]);
               for (let j = 0; j < ids.length; j++) titleHits.add(ids[j]);
             }
@@ -4649,7 +4652,8 @@
             const bShard = await fetchWithFallback(`search/${String(shardOf(pt, this.meta.shards)).padStart(3, '0')}.json`);
             for (const k in bShard) {
               const ks = stemBn(k);
-              if (grp.terms.has(ks) || grp.terms.has(k) || ([...pt].length >= 4 && k.startsWith(pt))) {
+              // v24.2 fix: exact match only, no loose prefix matching
+              if (grp.terms.has(ks) || grp.terms.has(k)) {
                 const ids = decodeIds(bShard[k]);
                 for (let j = 0; j < ids.length; j++) bodyHits.add(ids[j]);
               }
@@ -4699,6 +4703,10 @@
         grp.idf = Math.max(0.8, idf);
         totalCoreIdf += grp.idf;
 
+        const matchedIds = new Set([...titleHits, ...bodyHits]);
+        for (const id of matchedIds) {
+          docMatchedGroups[id]++; // v24.2 fix: one increment per concept group per doc
+        }
         for (const id of titleHits) {
           const tLenIdx = LEN_CHARS.indexOf(lenStr[id] || 'H');
           const dl = tLenIdx >= 0 ? Math.max(tLenIdx, 2) : 8;
@@ -4727,8 +4735,14 @@
       // Collect top Stage-1 candidates (plus highest full-body-coverage treatises!)
       const stage1 = [];
       const bodyCompletePool = [];
+      const numGroups = conceptGroups.length;
+      // v24.2 fix: require docs to match at least 1 concept group; if query has multiple
+      // groups, require at least half (rounded up) to prevent single-term-match wrong docs.
+      const minGroups = numGroups >= 2 ? Math.ceil(numGroups / 2) : 1;
       for (let id = 0; id < N; id++) {
         if (docScores[id] <= 0.1) continue;
+        // v24.2 fix: precision filter — skip docs that don't match enough concept groups
+        if (docMatchedGroups[id] < minGroups) continue;
         // Quick side bit pre-filter when fatwa/dawah or single-publication filter requested
         const isFatwaSide = ((this.sideBytes[id >> 3] || 0) >> (id & 7)) & 1;
         if ((sourceFilter === 'dawah' || ['fm', 'ra', 'iz', 'ia', 'ik'].includes(sourceFilter)) && isFatwaSide === 1) {
@@ -4738,11 +4752,14 @@
           continue; // include only 'at' & 'ai'
         }
         const cov = Math.min(1.0, docMatchedIdf[id] / totalCoreIdf);
-        if (cov < 0.22) continue;
+        // v24.2 fix: raise threshold from 0.22 to 0.35 for stricter relevance
+        if (cov < 0.35) continue;
         const titleCov = Math.min(1.0, docTitleMatchedIdf[id] / totalCoreIdf);
         const fullBodyBonus = cov >= 0.82 ? 1.18 : 1.0;
-        const composite = docScores[id] * (0.34 + 0.48 * cov + 0.18 * titleCov) * fullBodyBonus;
-        const entry = [id, composite, cov, titleCov];
+        // v24.2 fix: add concept-group coverage bonus to reward multi-group matching
+        const groupBonus = 1.0 + Math.min(0.30, docMatchedGroups[id] * 0.08);
+        const composite = docScores[id] * (0.34 + 0.48 * cov + 0.18 * titleCov) * fullBodyBonus * groupBonus;
+        const entry = [id, composite, cov, titleCov, docMatchedGroups[id]];
         stage1.push(entry);
         if (cov >= 0.80 && titleCov < 0.50) bodyCompletePool.push(entry);
       }
