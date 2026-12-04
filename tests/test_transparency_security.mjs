@@ -38,6 +38,8 @@ console.log('\n=== 1. SOURCE ALLOWLIST INTEGRITY ===');
     'youtube.com', 'youtube-nocookie.com', 'api.groq.com',
     'generativelanguage.googleapis.com', 'cache.dawahx.internal',
     'translate.googleapis.com', 'translate.google.com', 'dawahx-tts-cache.local',
+    // v24.1 — AI inference provider endpoints (OpenAI-compatible), not content sources
+    'openrouter.ai', 'api.mistral.ai', 'integrate.api.nvidia.com', 'api.cohere.ai',
   ];
   const files = [
     'browser-ai.js', 'app.js', 'cloudflare/worker.js', 'cloudflare/ai-handler.js',
@@ -214,6 +216,13 @@ console.log('\n=== 8. v24.0 GEMINI-PRIMARY ENGINE & TOKEN-EXHAUSTION SHIFT ===')
   ok('health endpoint version bumped to 24.0', /version: '24\.0'/.test(aiHandler));
   ok('browser engine taught new DAWAH X sections (series/own-writing/questions/recent/search-all)', ['series.html', 'own-writing.html', 'questions.html', 'recent.html', 'search-all.html'].every((s) => fs.readFileSync(ROOT + 'browser-ai.js', 'utf8').includes(s)));
   ok('browser engine knows 212 series & 11,861 videos', /totalSeries = st\.series_count \|\| 212/.test(fs.readFileSync(ROOT + 'browser-ai.js', 'utf8')) && /totalVideos = st\.videos \|\| 11861/.test(fs.readFileSync(ROOT + 'browser-ai.js', 'utf8')));
+
+  // v24.1 — Extra free-tier providers
+  ok('EXTRA_FREE_PROVIDERS registry declares 4-5 additional providers', /EXTRA_FREE_PROVIDERS\s*=\s*\[/.test(aiHandler) && aiHandler.includes('OPENROUTER_API_KEY') && aiHandler.includes('MISTRAL_API_KEY') && aiHandler.includes('NVIDIA_API_KEY') && aiHandler.includes('COHERE_API_KEY'));
+  ok('extra providers are OpenAI-compatible chat/completions endpoints', ['openrouter.ai/api/v1/chat/completions', 'api.mistral.ai/v1/chat/completions', 'integrate.api.nvidia.com/v1/chat/completions', 'api.cohere.ai/compatibility/v1/chat/completions'].every((u) => aiHandler.includes(u)));
+  ok('extra Groq second model (gpt-oss-20b) included', aiHandler.includes('groq/gpt-oss-20b') && aiHandler.includes('openai/gpt-oss-20b'));
+  ok('hasExternalBackup gate accepts new provider keys', /OPENROUTER_API_KEY|MISTRAL_API_KEY|NVIDIA_API_KEY|COHERE_API_KEY/.test(aiHandler));
+  ok('health endpoint reports all extra backup providers', aiHandler.includes("backup_providers") && aiHandler.includes("hasOpenRouter") && aiHandler.includes("hasMistral") && aiHandler.includes("hasNvidia") && aiHandler.includes("hasCohere"));
 }
 
 console.log('\n==============================');
