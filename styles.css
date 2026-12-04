@@ -965,6 +965,106 @@ a:focus-visible {
   margin-top: 2px;
 }
 
+/* v23.1 Contextual Citation Strip */
+.citation-strip {
+  background: linear-gradient(180deg, rgba(245, 184, 28, 0.07), rgba(245, 184, 28, 0.02));
+  border: 1px solid var(--gold-border);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-top: 10px;
+}
+
+.citation-head {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--gold);
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.citation-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.citation-list li {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 13.5px;
+}
+
+.cite-num {
+  font-weight: 700;
+  color: var(--gold-bright);
+  background: rgba(245, 184, 28, 0.12);
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 12.5px;
+  flex-shrink: 0;
+  min-width: 26px;
+  text-align: center;
+}
+
+.cite-body { flex: 1; }
+
+.cite-link {
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.cite-link:hover { color: var(--gold); }
+
+.cite-excerpt {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  font-style: italic;
+  line-height: 1.5;
+}
+
+/* v23.1 Auto-response Rephrase Suggestions */
+.rephrase-suggestions {
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: rgba(245, 184, 28, 0.05);
+  border: 1px dashed var(--gold-border);
+  border-radius: 10px;
+}
+
+.rephrase-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--gold);
+  margin-bottom: 7px;
+}
+
+.rephrase-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rephrase-chip {
+  background: var(--card-bg);
+  border: 1px solid var(--gold-border);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  border-radius: 999px;
+  padding: 4px 11px;
+  cursor: pointer;
+}
+
+.rephrase-chip:hover {
+  background: var(--gold-bg, rgba(245, 184, 28, 0.12));
+  color: var(--gold-bright);
+}
+
 /* Additional corroborating sources */
 .extra-perspectives {
   border-top: 1px dashed var(--line);
@@ -1292,9 +1392,31 @@ a:focus-visible {
 }
 
 .voice-btn.recording {
-  background: rgba(225, 29, 29, 0.2);
+  background: rgba(239, 68, 68, 0.22);
   border-color: #ef4444;
-  color: #f87171;
+  color: #fca5a5;
+  animation: dxVoicePulse 1.35s ease-in-out infinite;
+}
+
+.voice-btn.transcribing {
+  background: rgba(245, 184, 28, 0.18);
+  border-color: var(--gold);
+  color: var(--gold-bright);
+  cursor: wait;
+}
+
+.composer-box.voice-listening {
+  border-color: rgba(239, 68, 68, 0.72);
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.14);
+}
+
+@keyframes dxVoicePulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(239, 68, 68, 0);
+  }
 }
 
 .send-btn {
@@ -1705,6 +1827,7 @@ a:focus-visible {
 }
 
 .mini-btn.tts-active,
+.src-action-btn.tts-active,
 .mini-btn.bookmarked {
   border-color: var(--gold);
   color: var(--gold-bright);
@@ -2535,4 +2658,19 @@ mark.reader-hl {
     gap: 4px;
   }
 }
+
+/* v23.0 — Subtle WhatsApp / Dawah Quick-Share Button Accent */
+.src-action-btn.wa-share-btn {
+  border-color: rgba(37, 211, 102, 0.34);
+  color: #34d399;
+}
+[data-theme="light"] .src-action-btn.wa-share-btn {
+  border-color: rgba(22, 163, 74, 0.35);
+  color: #15803d;
+}
+.src-action-btn.wa-share-btn:hover {
+  background: rgba(37, 211, 102, 0.14);
+  border-color: rgba(37, 211, 102, 0.65);
+}
+
 
