@@ -4766,6 +4766,70 @@
 
       stage1.sort((a, b) => b[1] - a[1]);
       bodyCompletePool.sort((a, b) => b[2] - a[2] || b[1] - a[1]);
+
+      // v24.3 — BROAD SWEEP: If Stage-1 exact-term matching found few candidates or weak
+      // coverage, progressively scan MORE of the corpus so the AI searches the ENTIRE
+      // website, not just narrowly-matched shards. Fetches additional body shards in
+      // waves and matches against concept-group terms with a lower weight.
+      const weakResult = stage1.length < 5 || (stage1.length > 0 && stage1[0][2] < 0.5);
+      if (weakResult && coreStems.length > 0 && this.meta.shards > 0) {
+        const fetchedBShards = new Set(neededBShards);
+        const allBShardIndices = [];
+        for (let i = 0; i < this.meta.shards; i++) {
+          if (!fetchedBShards.has(i)) allBShardIndices.push(i);
+        }
+        // Wave 1: fetch up to 32 additional body shards in parallel
+        const wave1 = allBShardIndices.slice(0, 32);
+        await Promise.all(
+          wave1.map((i) => fetchWithFallback(`search/${String(i).padStart(3, '0')}.json`).catch(() => null))
+        );
+        // Scan fetched shards for concept-group term matches not already found
+        for (const grp of conceptGroups) {
+          if (grp.titleHits.size > 0 || grp.bodyHits.size > 0) continue; // already matched exactly
+          for (const shardIdx of wave1) {
+            const bShard = cacheMap.has(`search/${String(shardIdx).padStart(3, '0')}.json`)
+              ? cacheMap.get(`search/${String(shardIdx).padStart(3, '0')}.json`)
+              : null;
+            if (!bShard) continue;
+            for (const k in bShard) {
+              const ks = stemBn(k);
+              if (grp.terms.has(ks) || grp.terms.has(k)) {
+                const ids = decodeIds(bShard[k]);
+                for (let j = 0; j < ids.length; j++) {
+                  const id = ids[j];
+                  // Lower weight (0.4x) — exact matches still rank higher
+                  const sweepIdf = Math.max(0.5, grp.idf * 0.4);
+                  docScores[id] += sweepIdf * 1.0;
+                  docMatchedIdf[id] += sweepIdf * 0.5;
+                  docMatchedGroups[id]++;
+                }
+              }
+            }
+          }
+        }
+        // Re-collect stage1 with broad-sweep scores included
+        stage1.length = 0;
+        bodyCompletePool.length = 0;
+        for (let id = 0; id < N; id++) {
+          if (docScores[id] <= 0.1) continue;
+          if (docMatchedGroups[id] < minGroups) continue;
+          const isFatwaSide = ((this.sideBytes[id >> 3] || 0) >> (id & 7)) & 1;
+          if ((sourceFilter === 'dawah' || ['fm', 'ra', 'iz', 'ia', 'ik'].includes(sourceFilter)) && isFatwaSide === 1) continue;
+          if (['at', 'ai'].includes(sourceFilter) && isFatwaSide === 0) continue;
+          const cov = Math.min(1.0, docMatchedIdf[id] / totalCoreIdf);
+          if (cov < 0.35) continue;
+          const titleCov = Math.min(1.0, docTitleMatchedIdf[id] / totalCoreIdf);
+          const fullBodyBonus = cov >= 0.82 ? 1.18 : 1.0;
+          const groupBonus = 1.0 + Math.min(0.30, docMatchedGroups[id] * 0.08);
+          const composite = docScores[id] * (0.34 + 0.48 * cov + 0.18 * titleCov) * fullBodyBonus * groupBonus;
+          const entry = [id, composite, cov, titleCov, docMatchedGroups[id]];
+          stage1.push(entry);
+          if (cov >= 0.80 && titleCov < 0.50) bodyCompletePool.push(entry);
+        }
+        stage1.sort((a, b) => b[1] - a[1]);
+        bodyCompletePool.sort((a, b) => b[2] - a[2] || b[1] - a[1]);
+      }
+
       const s1Limit = ['at', 'ai', 'ik', 'fm', 'ra', 'iz', 'ia', 'article', 'quran', 'hadith'].includes(sourceFilter) ? 56 : 24;
       const topStage1 = stage1.slice(0, s1Limit);
       const pickedIds = new Set(topStage1.map((x) => x[0]));
