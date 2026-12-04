@@ -124,7 +124,7 @@ export function handleHealth(env) {
     ok: hasAI || hasAnyExternal,
     service: 'dawahx-cloudflare-ai',
     version: '24.1',
-    engine: hasGemini || hasGroq ? 'gemini-primary' : hasAI ? 'cloudflare-workers-ai' : 'missing-ai-binding',
+    engine: hasGemini || hasGroq ? 'gemini-primary' : hasAnyExternal ? 'external-free-ai' : hasAI ? 'cloudflare-workers-ai' : 'missing-ai-binding',
     primary_model: (env && env.GEMINI_API_KEY) ? PRIMARY_ENGINE.gemini31FlashLite.name : (env && env.GROQ_API_KEY) ? PRIMARY_ENGINE.groq.name : MODEL_CASCADE[0],
     fallback_models: MODEL_CASCADE.slice(1),
     primary_engine: (env && env.GEMINI_API_KEY) ? 'gemini-3.1-flash-lite' : (env && env.GROQ_API_KEY) ? 'groq' : 'cloudflare-workers-ai',
