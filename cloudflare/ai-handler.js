@@ -38,6 +38,52 @@ export const PRIMARY_ENGINE = {
   groq: { name: 'groq/gpt-oss-120b', model: 'openai/gpt-oss-120b' },
 };
 
+// v24.1 — Additional free-tier (no credit card) OpenAI-compatible providers.
+// Each is activated only when its env key is configured, and the request
+// cascades through them in order when earlier engines are exhausted.
+// All endpoints are OpenAI chat/completions compatible.
+export const EXTRA_FREE_PROVIDERS = [
+  {
+    envVar: 'OPENROUTER_API_KEY',
+    name: 'openrouter/auto',
+    url: 'https://openrouter.ai/api/v1/chat/completions',
+    model: 'openrouter/auto',
+    // OpenRouter free models: :free suffix = $0. auto picks a free model.
+    extraHeaders: { 'HTTP-Referer': 'https://ebrahim-ead.github.io/DAWAH-X/', 'X-Title': 'DAWAH-X-AI' },
+  },
+  {
+    envVar: 'OPENROUTER_API_KEY',
+    name: 'openrouter/gemma-4-free',
+    url: 'https://openrouter.ai/api/v1/chat/completions',
+    model: 'google/gemma-4-31b-it:free',
+    extraHeaders: { 'HTTP-Referer': 'https://ebrahim-ead.github.io/DAWAH-X/', 'X-Title': 'DAWAH-X-AI' },
+  },
+  {
+    envVar: 'MISTRAL_API_KEY',
+    name: 'mistral/small',
+    url: 'https://api.mistral.ai/v1/chat/completions',
+    model: 'mistral-small-latest',
+  },
+  {
+    envVar: 'NVIDIA_API_KEY',
+    name: 'nvidia/nemotron',
+    url: 'https://integrate.api.nvidia.com/v1/chat/completions',
+    model: 'nvidia/nemotron-3-super-120b-a12b',
+  },
+  {
+    envVar: 'COHERE_API_KEY',
+    name: 'cohere/command-a',
+    url: 'https://api.cohere.ai/compatibility/v1/chat/completions',
+    model: 'command-a-03-2025',
+  },
+  {
+    envVar: 'GROQ_API_KEY',
+    name: 'groq/gpt-oss-20b',
+    url: 'https://api.groq.com/openai/v1/chat/completions',
+    model: 'openai/gpt-oss-20b',
+  },
+];
+
 // Detect token/quota exhaustion & rate-limit responses from external providers
 // so we can shift to the next engine instead of failing outright.
 export function isQuotaOrRateLimitError(status, errorText = '') {
@@ -69,10 +115,15 @@ export function handleHealth(env) {
   const hasAI = Boolean(env && env.AI && typeof env.AI.run === 'function');
   const hasGemini = Boolean(env && env.GEMINI_API_KEY);
   const hasGroq = Boolean(env && env.GROQ_API_KEY);
+  const hasOpenRouter = Boolean(env && env.OPENROUTER_API_KEY);
+  const hasMistral = Boolean(env && env.MISTRAL_API_KEY);
+  const hasNvidia = Boolean(env && env.NVIDIA_API_KEY);
+  const hasCohere = Boolean(env && env.COHERE_API_KEY);
+  const hasAnyExternal = hasGemini || hasGroq || hasOpenRouter || hasMistral || hasNvidia || hasCohere;
   return jsonResponse({
-    ok: hasAI || hasGemini || hasGroq,
+    ok: hasAI || hasAnyExternal,
     service: 'dawahx-cloudflare-ai',
-    version: '24.0',
+    version: '24.1',
     engine: hasGemini || hasGroq ? 'gemini-primary' : hasAI ? 'cloudflare-workers-ai' : 'missing-ai-binding',
     primary_model: (env && env.GEMINI_API_KEY) ? PRIMARY_ENGINE.gemini31FlashLite.name : (env && env.GROQ_API_KEY) ? PRIMARY_ENGINE.groq.name : MODEL_CASCADE[0],
     fallback_models: MODEL_CASCADE.slice(1),
@@ -80,10 +131,18 @@ export function handleHealth(env) {
     backup_providers: [
       ...(hasGemini ? ['gemini-3.1-flash-lite', 'gemini-2.5-flash'] : []),
       ...(hasGroq ? ['groq'] : []),
+      ...(hasOpenRouter ? ['openrouter'] : []),
+      ...(hasMistral ? ['mistral'] : []),
+      ...(hasNvidia ? ['nvidia'] : []),
+      ...(hasCohere ? ['cohere'] : []),
     ],
     external_models: [
       ...(env && env.GEMINI_API_KEY ? ['gemini/gemini-3.1-flash-lite-preview', 'gemini/gemini-2.5-flash'] : []),
-      ...(env && env.GROQ_API_KEY ? ['groq/gpt-oss-120b'] : []),
+      ...(env && env.GROQ_API_KEY ? ['groq/gpt-oss-120b', 'groq/gpt-oss-20b'] : []),
+      ...(env && env.OPENROUTER_API_KEY ? ['openrouter/auto', 'openrouter/gemma-4-free'] : []),
+      ...(env && env.MISTRAL_API_KEY ? ['mistral/mistral-small-latest'] : []),
+      ...(env && env.NVIDIA_API_KEY ? ['nvidia/nemotron-3-super-120b-a12b'] : []),
+      ...(env && env.COHERE_API_KEY ? ['cohere/command-a-03-2025'] : []),
     ],
     verified_sources: [
       'https://ebrahim-ead.github.io/DAWAH-X/',
@@ -642,6 +701,20 @@ async function tryExternalFreeProviders(
     });
   }
 
+  // v24.1 — Additional free-tier providers (OpenRouter, Mistral, NVIDIA, Cohere,
+  // extra Groq model). Activated only when their env key is configured.
+  for (const extra of EXTRA_FREE_PROVIDERS) {
+    if (env && env[extra.envVar]) {
+      providers.push({
+        name: extra.name,
+        url: extra.url,
+        key: env[extra.envVar],
+        model: extra.model,
+        extraHeaders: extra.extraHeaders || null,
+      });
+    }
+  }
+
   for (const p of providers) {
     try {
       const res = await fetch(p.url, {
@@ -649,6 +722,7 @@ async function tryExternalFreeProviders(
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${p.key}`,
+          ...(p.extraHeaders || {}),
         },
         body: JSON.stringify({
           model: p.model,
@@ -703,7 +777,15 @@ async function tryExternalFreeProviders(
 
 export async function handleAIChat(request, env, ctx = null) {
   const hasWorkersAI = Boolean(env && env.AI && typeof env.AI.run === 'function');
-  const hasExternalBackup = Boolean(env && (env.GROQ_API_KEY || env.GEMINI_API_KEY));
+  const hasExternalBackup = Boolean(
+    env &&
+      (env.GROQ_API_KEY ||
+        env.GEMINI_API_KEY ||
+        env.OPENROUTER_API_KEY ||
+        env.MISTRAL_API_KEY ||
+        env.NVIDIA_API_KEY ||
+        env.COHERE_API_KEY)
+  );
 
   if (!hasWorkersAI && !hasExternalBackup) {
     return jsonResponse(
