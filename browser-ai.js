@@ -43,6 +43,33 @@
       .replace(/[ীূঈঊছশষযণৎ]/g, (c) => FOLD_MAP[c]);
   }
 
+
+  // v24.2 — Generate common Bengali phonetic typo variants so misspelled queries
+  // can match correctly-spelled corpus shard keys. Single-substitution variants
+  // of the most confusable consonant/vowel pairs in Bangla Islamic queries.
+  const BN_TYPO_SUBS = [
+    ['য', 'ই'], ['য', 'জ'], ['য়', 'য'], ['য়', 'ই'], ['য়', 'জ'],
+    ['ড়', 'ড'], ['ঢ়', 'ঢ'], ['ঝ', 'য'], ['ঝ', 'জ'], ['ঝ়', 'য'],
+    ['ঘ', 'গ'], ['চ', 'ছ'], ['ছ', 'চ'], ['জ', 'য'], ['ঞ', 'ন'],
+    ['ট', 'ঠ'], ['ড', 'ঢ'], ['ঢ', 'ড'], ['ণ', 'ন'], ['ত', 'থ'],
+    ['দ', 'ধ'], ['প', 'ফ'], ['ফ', 'প'], ['ব', 'ভ'], ['ম', 'ব'],
+    ['শ', 'ষ'], ['ষ', 'শ'], ['স', 'শ'], ['ি', 'ী'], ['ু', 'ূ'], ['ঋ', 'ঊ'],
+  ];
+  function typoVariantsBn(token) {
+    const out = new Set();
+    const t = String(token || '');
+    if (t.length < 3) return out;
+    const chars = [...t];
+    for (let i = 0; i < chars.length; i++) {
+      for (const sub of BN_TYPO_SUBS) {
+        if (chars[i] === sub[0]) {
+          const v = chars.slice(0, i).concat([sub[1]], chars.slice(i + 1)).join('');
+          if (/[\u0980-\u09FF]/.test(v) && v.length >= 3) out.add(v);
+        }
+      }
+    }
+    return out;
+  }
   const D_FINAL_ROOTS = new Set(
     [
       'মসজিদ', 'মাসজিদ', 'তাওহীদ', 'তৌহিদ', 'জিহাদ', 'সুদ', 'ঈদ', 'সনদ',
@@ -250,6 +277,28 @@
     ['খুলা', 'খোলা'],
     ['মোহর', 'দেনমোহর', 'মাহর'],
     ['পর্দা', 'হিজাব', 'নিকাব', 'বোরকা', 'মাহরাম'],
+    ['ফতোয়া', 'ফিতাওয়া', 'মাসআলা', 'মাসায়েল'],
+    ['তাকওয়া', 'তাক্বা', 'তাক্বীর'],
+    ['তাওবা', 'তাওবাহ', 'ইসতিগফার', 'স্বীকার'],
+    ['হালাল', 'হালাল', 'হারাম', 'হারাম'],
+    ['নবী', 'নবি', 'রাসূল', 'রাসুল', 'রসুল', 'রাসূলুল্লাহ'],
+    ['আল্লাহ', 'রাব্ব', 'খোদা', 'মালিক', 'রব'],
+    ['সূরা', 'সুরা', 'আয়াত', 'আয়াতে কুরআন'],
+    ['ইবাদত', 'আবাদত', 'প্রতিপালন'],
+    ['ফজর', 'ফজরের নামাজ', 'শাফায়', 'তাহাজ্জুদ'],
+    ['নাফল', 'নাফিল', 'নফল'],
+    ['সাদাকাহ', 'সদকা', 'জাকাত', 'যাকাত'],
+    ['শিরক', 'শিরিক', 'মুশরিক', 'মুসরিক'],
+    ['কুফর', 'কাফের', 'কাফির', 'নাস্তিক'],
+    ['তালাক', 'তালাকাহ', 'ডিভোর্স', 'বিবাহবিচ্ছেদ'],
+    ['খুলা', 'খোলা', 'খুলাহ'],
+    ['জুমা', 'জুমআ', 'জুমুআ', 'জুমার নামাজ'],
+    ['আকিকা', 'আকীকা', 'আকিকাহ'],
+    ['ওমরা', 'উমরা', 'উমরাহ', 'ওমরাহ'],
+    ['মসজিদ', 'মাসজিদ', 'জামে মসজিদ'],
+    ['বিয়ে', 'বিবাহ', 'নিকাহ', 'নিকাহ'],
+    ['রাকাত', 'রাকআত', 'রাকাত'],
+    ['সিজদা', 'সেজদা', 'সাজদা', 'সিজদাহ'],
     ['নারী', 'মহিলা', 'স্ত্রী'],
     ['স্রষ্টা', 'সৃষ্টিকর্তা', 'আল্লাহ', 'রব', 'ঈশ্বর'],
     ['নাস্তিক', 'নাস্তিকতা', 'অবিশ্বাসী', 'সংশয়বাদী', 'সংশয়'],
@@ -470,6 +519,71 @@
     ikhlas: 'সূরা ইখলাস', falaq: 'সূরা ফালাক', nas: 'সূরা নাস', baqarah: 'সূরা বাকারা', baqara: 'সূরা বাকারা',
     bakara: 'সূরা বাকারা', hashr: 'সূরা হাশর', rahman: 'সূরা আর-রহমান', waqiah: 'সূরা ওয়াকিয়াহ',
   };
+
+  // v24.2 — Arabic & Urdu script terms mapped to Bengali equivalents so questions
+  // asked in Arabic or Urdu script find the DAWAH X Bengali corpus. tokenizeFolded()
+  // strips Arabic script entirely, so we must translate these words to Bengali first.
+  const AR_UR_BN_MAP = {
+    // Arabic script core terms
+    'صلاة': 'নামাজ সালাত', 'صلاه': 'নামাজ সালাত', 'صلواة': 'নামাজ সালাত',
+    'صيام': 'রোজা সিয়াম', 'صوم': 'রোজা সিয়াম',
+    'وضوء': 'ওযু অজু', 'غسل': 'গোসল ফরয',
+    'ركعة': 'রাকআত', 'ركعات': 'রাকআত', 'سجود': 'সিজদা', 'ركوع': 'রুকু',
+    'زكاة': 'যাকাত নিসাব', 'صدقة': 'সাদাকাহ দান', 'صدقه': 'সাদاকাহ দান',
+    'فطر': 'ইফতার রোজা', 'سحور': 'সাহরী সেহরি',
+    'حج': 'হজ্জ হজ', 'عمرة': 'উমরাহ ওমরা',
+    'قرآن': 'কুরআন আয়াত', 'قران': 'কুরআন আয়াত', 'اية': 'আয়াত কুরআন', 'آية': 'আয়াত কুরআন',
+    'حديث': 'হাদীস সুন্নাহ', 'سنن': 'সুন্নাহ হাদীস', 'سنة': 'সুন্নাহ হাদীস',
+    'واجب': 'ওয়াজিব ফরয', 'فرض': 'ফরয ফরজ',
+    'حرام': 'হারাম নাজায়েয', 'حلال': 'হালাল জায়েয',
+    'ذنب': 'গুনাহ পাপ', 'توبة': 'তওবা ক্ষমা',
+    'الله': 'আল্লাহ স্রষ্টা', 'رب': 'রব স্রষ্টা', 'ربنا': 'রব স্রষ্টা',
+    'رسول': 'রাসূল নবী', 'نبي': 'নবী রাসূল', 'ملائكة': 'ফেরেশতা',
+    'جنة': 'জান্নাত', 'نار': 'জাহান্নাম', 'قيامة': 'কিয়ামত',
+    'ملك': 'ফেরেশতা', 'شيطان': 'শয়তান', 'ابليس': 'শয়তান',
+    'دين': 'দ্বীন ইসলাম', 'اسلام': 'ইসলাম দ্বীন',
+    'مؤمن': 'মুমিন ঈমান', 'كافر': 'কাফির কুফর',
+    'مؤمنة': 'মুমিনা ঈমান', 'مسلم': 'মুসলিম ঈমান',
+    'بيت': 'ঘর বাড়ি', 'باب': 'দরজা প্রবেশ',
+    'طعام': 'খাবার ভোজন', 'شراب': 'পানীয় পান',
+    'حيوان': 'প্রাণী মানুষ', 'دم': 'রক্ত',
+    'زوج': 'স্বামী', 'زوجة': 'স্ত্রী', 'ولد': 'ছেলে', 'بنت': 'মেয়ে',
+    'اب': 'পিতা', 'أم': 'মা', 'اخ': 'ভাই', 'اخت': 'বোন',
+    'بيت الله': 'কাবা ঘর মসজিদ', 'كعبة': 'কাবা ঘর',
+    'مسجد': 'মসজিদ', 'مكة': 'মক্কা', 'مدينة': 'মদিনা',
+    'مدين': 'মদিনা', 'مدينة': 'মদিনা',
+    'محمد': 'মুহাম্মাদ রাসূল', 'ابراهيم': 'ইবরাহীম', 'عيسى': 'ইসা নবী',
+    'موسى': 'মুসা নবী', 'داود': 'দাউদ নবী',
+    'انبياء': 'নবী পয়গম্বর', 'رسل': 'রাসূল নবী',
+    // Urdu script variants (same Arabic words with Urdu-specific spellings)
+    'نماز': 'নামাজ সালাত', 'روزہ': 'রোজা সিয়াম', 'روزا': 'রোজা সিয়াম',
+    'وُضُو': 'ওযু অজু', 'غُسل': 'গোসল ফরয', 'تهجد': 'তাহাজ্জুদ সালাত',
+    'حج': 'হজ্জ হজ', ' عمرہ': 'উমরাহ ওমরা',
+    'قرآن': 'কুরআন আয়াত', 'حدیث': 'হাদীস সুন্নাহ', 'سنت': 'সুন্নাহ হাদীস',
+    'اللہ': 'আল্লাহ স্রষ্টা', 'محمد': 'মুহাম্মাদ রাসূল', 'رسول': 'রাসূল নবী',
+    'مؤمن': 'মুমিন ঈমান', 'کافر': 'কাফির কুফর', 'مومن': 'মুমিন ঈমান',
+    'حرام': 'হারাম নাজায়েয', 'حلال': 'হালাল জায়েয',
+    'گنہ': 'গুনাহ পাপ', 'توبہ': 'তওবা ক্ষমা', 'مغفرت': 'ক্ষমা রহমত',
+    'جنت': 'জান্নাত', 'جہنم': 'জাহান্নাম', 'قیامت': 'কিয়ামত',
+    'ملائکہ': 'ফেরেশতা', 'شیطان': 'শয়তান', 'ایبلیس': 'শয়তান',
+    'مسجد': 'মসজিদ', 'مکہ': 'মক্কা', 'مدینہ': 'মদিনা',
+    'پیغمبر': 'নবী রাসূল', ' رسول': 'রাসূল নবী',
+    'زکوۃ': 'যাকাত নিসাব', 'صدقہ': 'সাদাকাহ দান',
+    'شب قدر': 'লাইলাতুল কদর', 'عید': 'ঈদ ছালাত',
+    'جہاد': 'জিহাদ কিতাল', 'نماز': 'নামাজ সালাত',
+  };
+
+  // v24.2 — Translate Arabic/Urdu script words in the query to Bengali equivalents.
+  // Called in ask() before tokenizeFolded, which would otherwise strip all Arabic script.
+  function translateArabicUrdu(rawQuery) {
+    let out = String(rawQuery || '');
+    for (const [ar, bn] of Object.entries(AR_UR_BN_MAP)) {
+      if (out.includes(ar)) {
+        out = out.split(ar).join(' ' + bn + ' ');
+      }
+    }
+    return out;
+  }
 
   // Everyday Banglish grammatical/function words that should NEVER be treated as unmatched Latin topic words
   const BANGLISH_STOP_WORDS = new Set([
@@ -4390,7 +4504,11 @@
       }
 
       // Stage 1: Linguistic expansion & Concept-Group shard retrieval
-      const augQuery = translateBanglishAndEnglish(stripLeadingGreeting(contextualQuery));
+      // v24.2 — Translate Arabic/Urdu script terms to Bengali first (tokenizeFolded would
+      // otherwise strip all Arabic script, leaving zero tokens for Arabic/Urdu queries).
+      const augQuery = translateBanglishAndEnglish(
+        translateArabicUrdu(stripLeadingGreeting(contextualQuery))
+      );
       const rawStems = [...new Set(tokenizeFolded(augQuery, true))];
       const coreStems = rawStems.filter(isCoreToken);
 
@@ -4463,6 +4581,15 @@
               terms.add(syn);
               terms.add(stemBn(syn));
             }
+          }
+        }
+        // v24.2 — Add typo variants so misspelled query words match correctly-spelled
+        // corpus shard keys. The shard lookup checks `terms.has(shardKey)`, so adding
+        // the phonetic variants of the query term lets a typo find the right document.
+        for (const baseTerm of [...terms]) {
+          for (const tv of typoVariantsBn(baseTerm)) {
+            terms.add(tv);
+            terms.add(stemBn(tv));
           }
         }
         // For 2-codepoint stems (like হজ, রব), also probe common inflected prefix so shard prefix matches
