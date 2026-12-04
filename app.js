@@ -655,13 +655,29 @@
     const voices = await waitForSynthVoices(650);
     if (sessionId !== ttsSessionSeq) return;
 
+    // v24.6 — Prefer male voice for AI replies
+    const isMale = (v) => {
+      const g = (v.gender || '').toLowerCase();
+      const n = (v.name || '').toLowerCase();
+      return g === 'male' || /male|man|boy|রব|পুরুষ|পুরুষের/.test(n);
+    };
+    const isFemale = (v) => {
+      const g = (v.gender || '').toLowerCase();
+      const n = (v.name || '').toLowerCase();
+      return g === 'female' || /female|woman|girl|মেয়ে|মহিলা|মেয়ের/.test(n);
+    };
+    const bnVoices = voices.filter(
+      (v) => /bn[-_]?BD/i.test(v.lang) || /^bn/i.test(v.lang) || /bengali|bangla/i.test(v.name || '')
+    );
     const bnVoice =
+      bnVoices.find(isMale) ||
+      bnVoices.find((v) => !isFemale(v)) ||
+      bnVoices[0] ||
       voices.find((v) => /bn[-_]?BD/i.test(v.lang)) ||
       voices.find((v) => /^bn/i.test(v.lang)) ||
       voices.find((v) => /bengali|bangla/i.test(v.name || ''));
-    const arVoice =
-      voices.find((v) => /^ar/i.test(v.lang)) ||
-      voices.find((v) => /arabic/i.test(v.name || ''));
+    const arVoices = voices.filter((v) => /^ar/i.test(v.lang) || /arabic/i.test(v.name || ''));
+    const arVoice = arVoices.find(isMale) || arVoices[0];
 
     const needsBn = chunks.some((c) => c.lang === 'bn' && /[\u0980-\u09FF]/.test(c.text));
     if (needsBn && !bnVoice) {
@@ -2416,7 +2432,8 @@
 
   async function submitQuestion(question, opts = {}) {
     if (isAsking) return;
-    const autoSpeakReply = Boolean(opts && opts.fromVoice);
+    // v24.6 — Voice is opt-in only: never auto-play. User must click "শুনুন" explicitly.
+    const autoSpeakReply = false;
     abortActiveStream();
     stopSpeech();
     isAsking = true;
