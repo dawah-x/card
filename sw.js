@@ -1,4 +1,4 @@
-/* DAWAH X AI — Progressive Web App Service Worker (v23.0 — Offline Shell + LRU Data Cache for DAWAH X Quran, Hadith, Books & Fatwas) */
+/* DAWAH X AI — Progressive Web App Service Worker (v24.0 — Offline Shell + LRU Data Cache for DAWAH X Quran, Hadith, Books & Fatwas) */
 'use strict';
 
 const CACHE_NAME = 'dawahx-ai-v23';

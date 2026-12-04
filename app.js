@@ -1,4 +1,4 @@
-/* ===== DAWAH X AI — Clean, Cached, Accurate & Complete Client Engine (v23.0) ===== */
+/* ===== DAWAH X AI — Clean, Cached, Accurate & Complete Client Engine (v24.0) ===== */
 (function () {
   'use strict';
 

@@ -194,6 +194,28 @@ console.log('\n=== 7. CORPUS INTEGRITY ===');
   ok('offline Surah Falaq returns full text', JSON.stringify(falaq || {}).includes('قُلۡ أَعُوذُ'), falaq && falaq.status);
 }
 
+
+console.log('\n=== 8. v24.0 GEMINI-PRIMARY ENGINE & TOKEN-EXHAUSTION SHIFT ===');
+{
+  const aiHandler = fs.readFileSync(ROOT + 'cloudflare/ai-handler.js', 'utf8');
+  ok('Gemini 3.1 Flash-Lite declared as PRIMARY_ENGINE', aiHandler.includes('gemini31FlashLite') && aiHandler.includes('gemini-3.1-flash-lite-preview'));
+  ok('PRIMARY_ENGINE order: Gemini first, then Gemini 2.5, then Groq', /PRIMARY_ENGINE\s*=\s*\{[\s\S]*?gemini31FlashLite[\s\S]*?gemini25Flash[\s\S]*?groq[\s\S]*?\}/.test(aiHandler));
+  ok('quota/rate-limit detector exported', aiHandler.includes('isQuotaOrRateLimitError'));
+  ok('quota detector catches HTTP 429', aiHandler.includes("status === 429"));
+  ok('quota detector catches TOO_MANY_REQUESTS / RESOURCE_EXHAUSTED', aiHandler.includes('too[_ ]?many[_ ]?requests') && aiHandler.includes('resource[_ ]?exhausted'));
+  // Verify tryExternalFreeProviders lists Gemini BEFORE Groq
+  const tryIdx = aiHandler.indexOf('async function tryExternalFreeProviders');
+  const tryBody = aiHandler.slice(tryIdx, tryIdx + 4000);
+  const geminiIdx = tryBody.indexOf('PRIMARY_ENGINE.gemini31FlashLite.name');
+  const groqIdx = tryBody.indexOf('PRIMARY_ENGINE.groq.name');
+  ok('tryExternalFreeProviders: Gemini 3.1 listed before Groq', geminiIdx > -1 && groqIdx > -1 && geminiIdx < groqIdx);
+  ok('handleAIChat runs external providers BEFORE Workers AI cascade', (aiHandler.indexOf('tryExternalFreeProviders') < aiHandler.indexOf("for (const model of MODEL_CASCADE)")));
+  ok('health endpoint reports gemini-primary engine', aiHandler.includes("engine: hasGemini || hasGroq ? 'gemini-primary'"));
+  ok('health endpoint version bumped to 24.0', /version: '24\.0'/.test(aiHandler));
+  ok('browser engine taught new DAWAH X sections (series/own-writing/questions/recent/search-all)', ['series.html', 'own-writing.html', 'questions.html', 'recent.html', 'search-all.html'].every((s) => fs.readFileSync(ROOT + 'browser-ai.js', 'utf8').includes(s)));
+  ok('browser engine knows 212 series & 11,861 videos', /totalSeries = st\.series_count \|\| 212/.test(fs.readFileSync(ROOT + 'browser-ai.js', 'utf8')) && /totalVideos = st\.videos \|\| 11861/.test(fs.readFileSync(ROOT + 'browser-ai.js', 'utf8')));
+}
+
 console.log('\n==============================');
 console.log(`PASS: ${pass}  FAIL: ${fail}`);
 if (failures.length) console.log('FAILED: ' + failures.join(' | '));

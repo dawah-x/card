@@ -27,6 +27,27 @@ export const MODEL_CASCADE = [
   '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
 ];
 
+// v24.0 — Primary engine preference. When GEMINI_API_KEY is configured,
+// Google Gemini 3.1 Flash-Lite runs FIRST (fastest & most cost-efficient),
+// then Gemini 2.5 Flash, then Groq, and finally the Cloudflare Workers AI
+// cascade. If Gemini's tokens/quota are exhausted (429/quota/400 rate-limit),
+// the request automatically shifts to the next provider.
+export const PRIMARY_ENGINE = {
+  gemini31FlashLite: { name: 'gemini/gemini-3.1-flash-lite', model: 'gemini-3.1-flash-lite-preview' },
+  gemini25Flash: { name: 'gemini/gemini-2.5-flash', model: 'gemini-2.5-flash' },
+  groq: { name: 'groq/gpt-oss-120b', model: 'openai/gpt-oss-120b' },
+};
+
+// Detect token/quota exhaustion & rate-limit responses from external providers
+// so we can shift to the next engine instead of failing outright.
+export function isQuotaOrRateLimitError(status, errorText = '') {
+  if (status === 429) return true;
+  if (status === 400 && /(?:quota|rate[_ ]?limit|exceeded|insufficient|too many)/i.test(errorText)) return true;
+  if (status === 403 && /(?:quota|rate|exceeded|insufficient)/i.test(errorText)) return true;
+  if (/(?:quota[_ ]?exceeded|rate[_ ]?limit|too[_ ]?many[_ ]?requests|insufficient[_ ]?(?:quota|resources)|resource[_ ]?exhausted)/i.test(errorText)) return true;
+  return false;
+}
+
 const EDGE_CACHE_TTL_SEC = 604800; // 7 days
 
 export function jsonResponse(payload, status = 200) {
@@ -51,17 +72,18 @@ export function handleHealth(env) {
   return jsonResponse({
     ok: hasAI || hasGemini || hasGroq,
     service: 'dawahx-cloudflare-ai',
-    version: '23.1',
-    engine: hasAI ? 'cloudflare-workers-ai' : hasGemini || hasGroq ? 'external-free-ai' : 'missing-ai-binding',
-    primary_model: MODEL_CASCADE[0],
+    version: '24.0',
+    engine: hasGemini || hasGroq ? 'gemini-primary' : hasAI ? 'cloudflare-workers-ai' : 'missing-ai-binding',
+    primary_model: (env && env.GEMINI_API_KEY) ? PRIMARY_ENGINE.gemini31FlashLite.name : (env && env.GROQ_API_KEY) ? PRIMARY_ENGINE.groq.name : MODEL_CASCADE[0],
     fallback_models: MODEL_CASCADE.slice(1),
+    primary_engine: (env && env.GEMINI_API_KEY) ? 'gemini-3.1-flash-lite' : (env && env.GROQ_API_KEY) ? 'groq' : 'cloudflare-workers-ai',
     backup_providers: [
-      ...(hasGroq ? ['groq'] : []),
       ...(hasGemini ? ['gemini-3.1-flash-lite', 'gemini-2.5-flash'] : []),
+      ...(hasGroq ? ['groq'] : []),
     ],
     external_models: [
-      ...(env && env.GROQ_API_KEY ? ['groq/gpt-oss-120b'] : []),
       ...(env && env.GEMINI_API_KEY ? ['gemini/gemini-3.1-flash-lite-preview', 'gemini/gemini-2.5-flash'] : []),
+      ...(env && env.GROQ_API_KEY ? ['groq/gpt-oss-120b'] : []),
     ],
     verified_sources: [
       'https://ebrahim-ead.github.io/DAWAH-X/',
@@ -594,28 +616,29 @@ async function tryExternalFreeProviders(
   { messages, temperature, maxTokens, wantStream, saveToEdgeCache, metaPayload }
 ) {
   const providers = [];
-  if (env && env.GROQ_API_KEY) {
+  // v24.0 — Gemini 3.1 Flash-Lite is the PRIMARY engine when configured,
+  // followed by Gemini 2.5 Flash, then Groq. Quota/rate-limit exhaustion
+  // (429/quota/rate-limit) automatically shifts to the next provider.
+  if (env && env.GEMINI_API_KEY) {
     providers.push({
-      name: 'groq/gpt-oss-120b',
-      url: 'https://api.groq.com/openai/v1/chat/completions',
-      key: env.GROQ_API_KEY,
-      model: 'openai/gpt-oss-120b',
+      name: PRIMARY_ENGINE.gemini31FlashLite.name,
+      url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+      key: env.GEMINI_API_KEY,
+      model: PRIMARY_ENGINE.gemini31FlashLite.model,
+    });
+    providers.push({
+      name: PRIMARY_ENGINE.gemini25Flash.name,
+      url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+      key: env.GEMINI_API_KEY,
+      model: PRIMARY_ENGINE.gemini25Flash.model,
     });
   }
-  if (env && env.GEMINI_API_KEY) {
-    // Gemini 3.1 Flash-Lite: fastest & most cost-efficient Gemini 3 series model
+  if (env && env.GROQ_API_KEY) {
     providers.push({
-      name: 'gemini/gemini-3.1-flash-lite',
-      url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-      key: env.GEMINI_API_KEY,
-      model: 'gemini-3.1-flash-lite-preview',
-    });
-    // Gemini 2.5 Flash kept as secondary fallback if 3.1 Flash-Lite is unavailable
-    providers.push({
-      name: 'gemini/gemini-2.5-flash',
-      url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-      key: env.GEMINI_API_KEY,
-      model: 'gemini-2.5-flash',
+      name: PRIMARY_ENGINE.groq.name,
+      url: 'https://api.groq.com/openai/v1/chat/completions',
+      key: env.GROQ_API_KEY,
+      model: PRIMARY_ENGINE.groq.model,
     });
   }
 
@@ -635,7 +658,16 @@ async function tryExternalFreeProviders(
           stream: wantStream,
         }),
       });
-      if (!res.ok) continue;
+      // If this provider is out of tokens/quota, skip to the next engine
+      if (!res.ok) {
+        let errText = '';
+        try { errText = String(await res.text()).slice(0, 400); } catch (_) {}
+        if (isQuotaOrRateLimitError(res.status, errText)) {
+          console.warn(`[ai] ${p.name} quota/rate-limit exhausted, shifting to next provider`);
+          continue;
+        }
+        continue;
+      }
 
       if (wantStream && res.body) {
         const normalized = createNormalizedSSEStream(res.body, p.name, saveToEdgeCache, metaPayload);
@@ -827,8 +859,25 @@ export async function handleAIChat(request, env, ctx = null) {
     }
   };
 
-  // 3. Run Cloudflare Workers AI Cascade with PURE unpenalized BPE decoding
+  // 3. v24.0 — PRIMARY ENGINE: Google Gemini 3.1 Flash-Lite (then 2.5 Flash, then Groq).
+  //    If Gemini's tokens/quota are exhausted (429/quota/rate-limit), the request
+  //    automatically shifts to the next provider, and finally to the Cloudflare
+  //    Workers AI cascade below as the last-resort fallback.
   let lastError = null;
+  if (hasExternalBackup) {
+    const extRes = await tryExternalFreeProviders(env, {
+      messages,
+      temperature,
+      maxTokens,
+      wantStream,
+      saveToEdgeCache: (txt) => saveToEdgeCache(txt, 'gemini-primary'),
+      metaPayload,
+    });
+    if (extRes) return extRes;
+  }
+
+  // 4. Cloudflare Workers AI Cascade — last-resort fallback when external providers
+  //    are unavailable or their quota is exhausted.
   if (hasWorkersAI) {
     for (const model of MODEL_CASCADE) {
       try {
@@ -884,19 +933,6 @@ export async function handleAIChat(request, env, ctx = null) {
         lastError = err;
       }
     }
-  }
-
-  // 4. Optional zero-cost external backup (if GEMINI_API_KEY or GROQ_API_KEY is configured)
-  if (hasExternalBackup) {
-    const extRes = await tryExternalFreeProviders(env, {
-      messages,
-      temperature,
-      maxTokens,
-      wantStream,
-      saveToEdgeCache: (txt) => saveToEdgeCache(txt, 'external-free'),
-      metaPayload,
-    });
-    if (extRes) return extRes;
   }
 
   return jsonResponse(
@@ -1395,7 +1431,7 @@ export async function handleUnansweredTracker(request, env, ctx = null) {
     return jsonResponse({
       ok: true,
       service: 'dawahx-unanswered-tracker',
-      version: '23.1',
+      version: '24.0',
       total_unique: items.length,
       items,
     });
