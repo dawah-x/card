@@ -10,7 +10,7 @@
  * Preserves v18.0 pure unpenalized BPE decoding + real-time sentence-loop & script-drift stream guard.
  */
 
-import { fetchVerifiedExternalIslamicSources } from './external-sources.js';
+
 
 export const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -868,23 +868,11 @@ export async function handleAIChat(request, env, ctx = null) {
     } catch (_) {}
   }
 
-  // 2. Live Parallel Retrieval from Quran.com (`api.quran.com/api/v4`) & HadithBD (`www.hadithbd.com`)
+  // 2. v24.3 — External source retrieval (Quran.com / HadithBD) DISABLED per user request.
+  //    DAWAH X AI now answers strictly from the DAWAH X site corpus (browser-ai.js).
   let mode = initialMode;
-  let externalSources = Array.isArray(body?.external_sources) ? body.external_sources : [];
+  let externalSources = [];
   let upgradedFromNotFound = false;
-
-  if (
-    (mode === 'grounded' || mode === 'not_found_islamic') &&
-    externalSources.length === 0 &&
-    body?.disable_external_sources !== true
-  ) {
-    const fetchFn = env && typeof env.FETCH_IMPL === 'function' ? env.FETCH_IMPL : fetch;
-    externalSources = await fetchVerifiedExternalIslamicSources(question, fetchFn);
-    if (mode === 'not_found_islamic' && externalSources.length > 0) {
-      mode = 'grounded';
-      upgradedFromNotFound = true;
-    }
-  }
 
   // Silently record unanswered Islamic questions so DAWAH X can see what new topics users need
   if (mode === 'not_found_islamic' && !upgradedFromNotFound) {
