@@ -22,8 +22,10 @@
 
   const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
   const FOLD_MAP = {
-    'ী': 'ি', 'ূ': 'ু', 'ঈ': 'ই', 'ঊ': 'উ',
-    'ছ': 'স', 'শ': 'স', 'ষ': 'স', 'য': 'জ', 'ণ': 'ন', 'ৎ': 'ত',
+    '\u09c0': '\u09bf', '\u09c2': '\u09c1', '\u0988': '\u0987', '\u098a': '\u0989',
+    '\u099b': '\u09b8', '\u09b6': '\u09b8', '\u09b7': '\u09b8', '\u09af': '\u099c',
+    '\u09df': '\u099c', '\u09dc': '\u09a1', '\u09dd': '\u09a2',
+    '\u09a3': '\u09a8', '\u09ce': '\u09a4',
   };
   const LEN_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -40,7 +42,7 @@
       .replace(/\u09a1\u09bc/g, '\u09dc')
       .replace(/\u09a2\u09bc/g, '\u09dd')
       .replace(/([কত])\u09cd\u09ac/g, '$1')
-      .replace(/[ীূঈঊছশষযণৎ]/g, (c) => FOLD_MAP[c]);
+      .replace(/[\u09c0\u09c2\u0988\u098a\u099b\u09b6\u09b7\u09af\u09df\u09dc\u09dd\u09a3\u09ce]/g, (c) => FOLD_MAP[c]);
   }
 
 
@@ -4578,8 +4580,15 @@
           terms.add(stemBn(vf));
         }
         for (const baseTerm of [...terms]) {
-          if (SYNONYM_MAP.has(baseTerm)) {
-            for (const syn of SYNONYM_MAP.get(baseTerm)) {
+          // v24.3 fix: SYNONYM_MAP keys are FOLDED forms, but baseTerm is STEMMED
+          // (tokenizeFolded applies stemBn). Check both the stemmed term and its
+          // folded form so synonym expansion works for stemmed query terms.
+          const foldedBase = foldBn(baseTerm);
+          const synKeys = [];
+          if (SYNONYM_MAP.has(baseTerm)) synKeys.push(baseTerm);
+          if (foldedBase !== baseTerm && SYNONYM_MAP.has(foldedBase)) synKeys.push(foldedBase);
+          for (const sk of synKeys) {
+            for (const syn of SYNONYM_MAP.get(sk)) {
               terms.add(syn);
               terms.add(stemBn(syn));
             }
