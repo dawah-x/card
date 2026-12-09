@@ -397,23 +397,27 @@ const STOP_WORDS = new Set([
 
 // Direct HadithBD slug table for 1-hop fast Hadith lookup
 const HADITHBD_BOOK_SLUGS = [
-  [/সহীহ\s*বুখার[ীি]|বুখার[ীি]|bukhari/iu, 'bukhari'],
-  [/সহীহ\s*মুসলিম|মুসলিম|muslim/iu, 'muslim'],
-  [/আব[ূু]\s*দা[উঊ]দ|abu\s*dawud|abudawud/iu, 'abu-dawud'],
+  [/সহ[ীি]হ\s*বুখার[ীি]|বুখার[ীি]|bukhari/iu, 'bukhari'],
+  [/সহ[ীি]হ\s*মুসলিম|মুসলিম|muslim/iu, 'muslim'],
+  [/আব[ূু]\s*দা[উঊ]দ|abu\s*dawu?d|abudawud/iu, 'abu-dawud'],
   [/তিরমি[যজ][ীি]|tirmidhi|tirmizi/iu, 'tirmidhi'],
-  [/নাসা[য়ঈ][ীি]?|nasai/iu, 'nasai'],
-  [/ইবন[ুে]\s*মাজাহ|ibn\s*majah/iu, 'ibn-majah'],
+  [/নাসা(?:য়|য়|ঈ)[ীি]?|nasai/iu, 'nasai'],
+  [/ইবন[ুে]?\s*মাজাহ?|ibn\s*majah?/iu, 'ibn-majah'],
   [/মিশকাত|mishkat/iu, 'mishkat'],
-  [/রিয়া[যদ]ুস\s*(?:সালেহ[ীি]ন|স্বা-লিহীন)|riyadus/iu, 'riyadus-salihin'],
+  [/রি(?:য়া|য়া)[যদ]ুস\s*(?:সালেহ[ীি]ন|স্বা-লিহীন)|riyadus/iu, 'riyadus-salihin'],
   [/আদাবুল\s*মুফরাদ|adab\s*al\s*mufrad/iu, 'adab-al-mufrad'],
-  [/বুলুগুল\s*মারাম|bulughul/iu, 'bulughul-maram'],
+  [/বুলুগুল\s*মারাম|bulugh?ul/iu, 'bulughul-maram'],
+  [/ন(?:ব|ও)(?:ব|য়া|য়া)ব?[ীি]র?\s*(?:চল্লিশ|40)\s*হাদ[ীি]স|nawawi/iu, 'nawawi40'],
+  [/হাদ[ীি]সে?\s*কুদস[ীি]|qudsi/iu, 'qudsi40'],
+  [/মু(?:ও|ওয়া|ওয়া)ত্তা|muwatta/iu, 'muwatta-malik'],
+  [/শামা(?:য়|য়)েলে?\s*তিরমি[যজ][ীি]|shamail/iu, 'shamail-muhammadiyah'],
 ];
 
 export function detectDirectHadithReference(question) {
   const asciiQ = toAsciiDigits(normalizeBanglishIslamicTerms(question));
   for (const [re, slug] of HADITHBD_BOOK_SLUGS) {
     const m = asciiQ.match(
-      new RegExp(`${re.source}\\s*(?:এর|তে|হাদীস|হাদিস|নং|নম্বর|হা\\/|#|:|-)?\\s*(\\d{1,5})(?=$|[^0-9])`, 'iu')
+      new RegExp(`(?:${re.source})\\s*(?:এর|তে|হাদীস|হাদিস|নং|নম্বর|তম|ম|য়|য়|হা\\/|#|:|-)*\\s*(\\d{1,5})(?=$|[^0-9])`, 'iu')
     );
     if (m) {
       const num = Number(m[1]);
@@ -473,19 +477,27 @@ export function detectDirectQuranReferences(question) {
   const lowerQ = asciiQ.toLowerCase();
   const refs = [];
 
-  if (/আয়াতুল\s*কুরস[ীি]|আয়াতুল\s*কুরছ[ীি]/iu.test(asciiQ)) {
+  if (/আ(?:য়|য়)াতুল\s*কুরস[ীি]|আ(?:য়|য়)াতুল\s*কুরছ[ীি]/iu.test(asciiQ)) {
     refs.push({ type: 'verse', key: '2:255' });
   }
-  if (/বাকারার?\s*শেষ\s*(?:দুই|২|দুটি)\s*আয়াত/iu.test(asciiQ)) {
+  if (/বাকারার?\s*শেষ\s*(?:দুই|2|দুটি)\s*আ(?:য়|য়)াত/iu.test(asciiQ)) {
     refs.push({ type: 'verse', key: '2:285' });
     refs.push({ type: 'verse', key: '2:286' });
+  }
+  if (/হাশরের?\s*শেষ\s*(?:তিন|3|তিনটি)\s*আ(?:য়|য়)াত/iu.test(asciiQ)) {
+    refs.push({ type: 'verse', key: '59:22' });
+    refs.push({ type: 'verse', key: '59:23' });
+    refs.push({ type: 'verse', key: '59:24' });
+  }
+  if (/কাহ(?:া)?ফের?\s*প্রথম\s*(?:দশ|10)\s*(?:টি\s*)?আ(?:য়|য়)াত/iu.test(asciiQ)) {
+    for (let v = 1; v <= 5; v++) refs.push({ type: 'verse', key: `18:${v}` });
   }
 
   const colonMatches = asciiQ.matchAll(/(?:^|[^\d])(\d{1,3})\s*:\s*(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?(?=$|[^\d])/g);
   for (const m of colonMatches) {
     const ch = Number(m[1]);
     const vStart = Number(m[2]);
-    const vEnd = m[3] ? Math.min(Number(m[3]), vStart + 3) : vStart;
+    const vEnd = m[3] ? Math.min(Number(m[3]), vStart + 4) : vStart;
     if (ch >= 1 && ch <= 114 && vStart >= 1 && vStart <= 286) {
       for (let v = vStart; v <= vEnd; v++) {
         refs.push({ type: 'verse', key: `${ch}:${v}` });
@@ -536,12 +548,13 @@ const QURAN_TRANSLATOR_LABELS = {
   380: 'ফাতহুল মাজীদ',
 };
 
-async function fetchQuranTafsirSnippet(verseKey, fetchImpl = fetch) {
-  // Resource 166: Tafsir Abu Bakr Zakaria (Bengali), fallback 164: Tafsir Ibn Kathir (Bengali)
-  for (const tafsirId of [166, 164]) {
+async function fetchQuranTafsirSnippet(verseKey, fetchImpl = fetch, preferIbnKathir = false) {
+  // Resource 166: Tafsir Abu Bakr Zakaria (Bengali), 164: Tafsir Ibn Kathir (Bengali)
+  const order = preferIbnKathir ? [164, 166] : [166, 164];
+  for (const tafsirId of order) {
     try {
       const url = `https://api.quran.com/api/v4/tafsirs/${tafsirId}/by_ayah/${encodeURIComponent(verseKey)}`;
-      const res = await safeAllowedFetch(url, {}, 2000, fetchImpl);
+      const res = await safeAllowedFetch(url, {}, 2200, fetchImpl);
       if (!res.ok) continue;
       const data = await res.json();
       const rawTxt = data?.tafsir?.text || '';
@@ -549,7 +562,7 @@ async function fetchQuranTafsirSnippet(verseKey, fetchImpl = fetch) {
       if (cleanTxt && cleanTxt.length >= 40) {
         const tafsirName =
           tafsirId === 166 ? 'তাফসীর ড. আবু বকর মুহাম্মাদ যাকারিয়া' : 'তাফসীর ইবন কাসীর (বাংলা)';
-        return { name: tafsirName, text: cleanTxt.slice(0, 1100) };
+        return { name: tafsirName, text: cleanTxt.slice(0, preferIbnKathir ? 1600 : 1100) };
       }
     } catch (_) {}
   }
@@ -614,6 +627,7 @@ export async function fetchQuranComSources(question, fetchImpl = fetch) {
   const results = [];
   const seenKeys = new Set();
   const wantsTafsir = /(?:তাফস[ীি]র|ব্যাখ্যা|শানে\s*নু[যজ][ুূ]ল|ফ[যজ][ীি]লত|শিক্ষা|tafsir|tafseer)/iu.test(question);
+  const preferIbnKathir = /(?:ইবন[েু]?\s*কা[সছ][ীি]র|ibn\s*kathir)/iu.test(question);
 
   try {
     const directRefs = detectDirectQuranReferences(question);
@@ -626,7 +640,7 @@ export async function fetchQuranComSources(question, fetchImpl = fetch) {
             )}?translations=161,213,163&fields=text_uthmani`;
             const [res, tafsirObj] = await Promise.all([
               safeAllowedFetch(apiUrl, {}, 2400, fetchImpl),
-              idx === 0 ? fetchQuranTafsirSnippet(ref.key, fetchImpl) : Promise.resolve(null),
+              idx === 0 ? fetchQuranTafsirSnippet(ref.key, fetchImpl, preferIbnKathir) : Promise.resolve(null),
             ]);
             if (!res.ok) return [];
             const data = await res.json();
@@ -641,7 +655,12 @@ export async function fetchQuranComSources(question, fetchImpl = fetch) {
             return item ? [item] : [];
           } else {
             const apiUrl = `https://api.quran.com/api/v4/verses/by_chapter/${ref.chapter}?translations=161&fields=text_uthmani&per_page=8`;
-            const res = await safeAllowedFetch(apiUrl, {}, 2400, fetchImpl);
+            const [res, chTafsir] = await Promise.all([
+              safeAllowedFetch(apiUrl, {}, 2400, fetchImpl),
+              wantsTafsir || preferIbnKathir
+                ? fetchQuranTafsirSnippet(`${ref.chapter}:1`, fetchImpl, preferIbnKathir)
+                : Promise.resolve(null),
+            ]);
             if (!res.ok) return [];
             const data = await res.json();
             const verses = Array.isArray(data?.verses) ? data.verses : [];
@@ -653,20 +672,21 @@ export async function fetchQuranComSources(question, fetchImpl = fetch) {
             const combinedBn = verses
               .map((v) => `(${toBengaliDigits(v.verse_number)}) ${stripHtmlTags(v.translations?.[0]?.text || '')}`)
               .join(' ');
+            const tafsirAppendix = chTafsir ? `\n\nতাফসীর (${chTafsir.name}):\n${chTafsir.text}` : '';
             const url = `https://quran.com/${ref.chapter}`;
             const audioUrl = buildQuranAudioUrl(ref.chapter, 1);
             return [
               {
                 source_site: 'Quran.com',
-                source_name: 'Quran.com · আল-কুরআন',
+                source_name: chTafsir ? `Quran.com · অনুবাদ ও তাফসীর` : 'Quran.com · আল-কুরআন',
                 title: `আল-কুরআন — সূরা ${surahBn} (আয়াত ১–${toBengaliDigits(verses.length)})`,
                 url,
                 audio_url: audioUrl,
                 verse_key: `${ref.chapter}:1-${verses.length}`,
                 arabic: combinedAr,
                 excerpt: combinedBn.slice(0, 320),
-                full_text: `${combinedAr}\n\nবাংলা অনুবাদ (তাইসীরুল কুরআন):\n${combinedBn}`.slice(0, 2200),
-                content: `সূত্র: সূরা ${surahBn} (${url})\nআরবি: ${combinedAr}\nবাংলা অনুবাদ (তাইসীরুল কুরআন): ${combinedBn}`,
+                full_text: `${combinedAr}\n\nবাংলা অনুবাদ (তাইসীরুল কুরআন):\n${combinedBn}${tafsirAppendix}`.slice(0, 2400),
+                content: `সূত্র: সূরা ${surahBn} (${url})\nআরবি: ${combinedAr}\nবাংলা অনুবাদ (তাইসীরুল কুরআন): ${combinedBn}${tafsirAppendix}`,
                 citation: `সূরা ${surahBn} — Quran.com (${url})`,
               },
             ];

@@ -1,4 +1,4 @@
-/* ===== DAWAH X AI — Clean, Cached, Accurate & Complete Client Engine (v13.0) ===== */
+/* ===== DAWAH X AI — Clean, Cached, Accurate & Complete Client Engine (v24.0) ===== */
 (function () {
   'use strict';
 
@@ -177,6 +177,12 @@
   let currentSessionId = 'sess_' + Date.now();
   let currentSessionTurns = [];
   let activeTtsBtn = null;
+  let ttsSessionSeq = 0;
+  let ttsSynthTimer = null;
+  const sharedTtsAudio = typeof Audio !== 'undefined' ? new Audio() : null;
+  if (sharedTtsAudio) sharedTtsAudio.preload = 'auto';
+  const ttsBlobUrls = new Set();
+  let ttsPreloadAborts = [];
   let activeQuranAudio = null;
   let activeQuranAudioBtn = null;
   const extSourceRegistry = new Map();
@@ -184,8 +190,10 @@
 
   const SESSIONS_KEY = 'dawahx_sessions_v3';
   const BOOKMARKS_KEY = 'dawahx_bookmarks_v3';
-  const AI_CACHE_KEY = 'dawahx_ai_cache_v20_3src';
+  const AI_CACHE_KEY = 'dawahx_ai_cache_v23_3src';
   try {
+    localStorage.removeItem('dawahx_ai_cache_v22_3src');
+    localStorage.removeItem('dawahx_ai_cache_v20_3src');
     localStorage.removeItem('dawahx_ai_cache_v19_3src');
     localStorage.removeItem('dawahx_ai_cache_v18_only');
     localStorage.removeItem('dawahx_ai_cache_v17_only');
@@ -232,14 +240,26 @@
   }
 
   // Client-side 7-day LRU cache for verified grounded answers (DAWAH X + Quran.com + HadithBD)
-  function makeLocalCacheKey(question, primaryKey) {
+  function makeLocalCacheKey(question, primaryKey, historySnapshot) {
     const normQ = String(question || '').trim().toLowerCase().replace(/\s+/g, ' ');
     if (!normQ) return '';
-    return `${primaryKey || 'ext3'}::${normQ}`;
+    let ctxSig = '';
+    if (Array.isArray(historySnapshot) && historySnapshot.length) {
+      const isSituational =
+        normQ.length <= 58 ||
+        /(?:আমার\s*ক্ষেত্রে|এক্ষেত্রে|এই\s*অবস্থায়|সফরে|ভুলে|তাহলে|ওটার|এটার|সেটার|এর\s*হুকুম)/u.test(normQ);
+      if (isSituational) {
+        const lastUser = [...historySnapshot].reverse().find((h) => h && h.role === 'user' && h.text);
+        if (lastUser) {
+          ctxSig = '::ctx:' + String(lastUser.text).trim().toLowerCase().slice(0, 48);
+        }
+      }
+    }
+    return `${primaryKey || 'ext3'}::${normQ}${ctxSig}`;
   }
 
-  function getCachedGroundedAnswer(question, primaryKey) {
-    const k = makeLocalCacheKey(question, primaryKey);
+  function getCachedGroundedAnswer(question, primaryKey, historySnapshot) {
+    const k = makeLocalCacheKey(question, primaryKey, historySnapshot);
     if (!k) return null;
     const store = loadStoredJson(AI_CACHE_KEY, []);
     const now = Date.now();
@@ -252,8 +272,8 @@
     };
   }
 
-  function putCachedGroundedAnswer(question, primaryKey, answerText, externalSources, upgradedGrounded) {
-    const k = makeLocalCacheKey(question, primaryKey);
+  function putCachedGroundedAnswer(question, primaryKey, answerText, externalSources, upgradedGrounded, historySnapshot) {
+    const k = makeLocalCacheKey(question, primaryKey, historySnapshot);
     if (!k || !isCompleteSentence(answerText) || answerText.length < 80) return;
     const store = loadStoredJson(AI_CACHE_KEY, []).filter((it) => it && it.k !== k);
     store.unshift({
@@ -266,21 +286,47 @@
     saveStoredJson(AI_CACHE_KEY, store.slice(0, 40));
   }
 
+  // v23.0 — Silent anonymous tracker for unanswered Islamic questions when Worker stream wasn't invoked
+  function reportUnansweredQuestionClient(question) {
+    const cleanQ = String(question || '').trim().slice(0, 280);
+    if (!cleanQ || cleanQ.length < 4) return;
+    const base = cfAiEndpointBase || DEFAULT_CF_WORKER_URL || '';
+    const url = base ? `${base}/api/unanswered` : 'api/unanswered';
+    try {
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: cleanQ, filter: activeFilter || 'all' }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch (_) {}
+  }
+
   function buildExternalSourcesHtml(extSources) {
     const safeList = (Array.isArray(extSources) ? extSources : []).filter((s) => {
       if (!s || !s.url) return false;
-      return /^https:\/\/(?:www\.)?(?:quran\.com|hadithbd\.com)\//i.test(String(s.url));
+      return /^https:\/\/(?:(?:www\.)?(?:quran\.com|hadithbd\.com)\/|ebrahim-ead\.github\.io\/DAWAH-X\/)/i.test(String(s.url));
     });
     if (safeList.length === 0) return '';
 
     const cards = safeList
       .map((s, idx) => {
-        const isQuran = String(s.source_site || '').toLowerCase().includes('quran');
-        const linkLabel = isQuran ? 'Quran.com ↗' : 'HadithBD ↗';
+        const siteLabel = String(s.source_site || s.provider_name || s.provider || s.url || '');
+        const isDawahX = /dawah/i.test(siteLabel);
+        const isQuran = !isDawahX && /quran/i.test(siteLabel);
+        const linkLabel = isDawahX ? 'DAWAH X ↗' : isQuran ? 'Quran.com ↗' : 'HadithBD ↗';
+        const displaySource = s.source_name || s.badge || s.provider_name || s.source_site || 'Verified Source';
+        const excerptRaw = String(s.excerpt || s.translation_bn || s.bengali || '').trim();
+        const normalizedItem = {
+          ...s,
+          source_site: isDawahX ? 'DAWAH X' : isQuran ? 'Quran.com' : 'HadithBD',
+          source_name: displaySource,
+          excerpt: excerptRaw,
+        };
         const extId = 'ext_' + (++extSourceSeq);
-        extSourceRegistry.set(extId, s);
+        extSourceRegistry.set(extId, normalizedItem);
 
-        const hasFullReader = Boolean((s.full_text && s.full_text.length > 35) || s.excerpt);
+        const hasFullReader = Boolean((s.full_text && s.full_text.length > 35) || excerptRaw);
         const readHereBtn = hasFullReader
           ? `<button type="button" class="src-action-btn" data-read-ext-id="${extId}">📄 এখানেই পড়ুন</button>`
           : '';
@@ -293,17 +339,17 @@
           ? `<button type="button" class="src-action-btn" data-play-quran-audio="${escHtml(validAudio)}">🎧 তিলাওয়াত</button>`
           : '';
 
-        const excerptHtml = s.excerpt
-          ? `<div class="src-submeta" style="margin-top:4px;opacity:0.9;">${escHtml(String(s.excerpt).slice(0, 175))}${String(s.excerpt).length > 175 ? '…' : ''}</div>`
+        const excerptHtml = excerptRaw
+          ? `<div class="src-submeta" style="margin-top:4px;opacity:0.9;">${escHtml(excerptRaw.slice(0, 175))}${excerptRaw.length > 175 ? '…' : ''}</div>`
           : '';
         return `
           <div class="source-ref-card">
             <div class="src-top-row">
               <span class="src-rank-badge">#${toBnNum(idx + 1)}</span>
-              <div class="src-title-text">${escHtml(s.title || s.source_name)}</div>
+              <div class="src-title-text">${escHtml(s.title || displaySource)}</div>
             </div>
             <div class="src-submeta">
-              <span>${escHtml(s.source_name || s.source_site)}</span>
+              <span>${escHtml(displaySource)}</span>
             </div>
             ${excerptHtml}
             <div class="src-btn-row">
@@ -333,9 +379,31 @@
     }
   }
 
+  function getVoiceApiBases() {
+    const storedWorker = (localStorage.getItem(CF_WORKER_KEY) || '').trim().replace(/\/+$/, '');
+    const isHostedOnCf =
+      location.hostname.endsWith('.workers.dev') || location.hostname.endsWith('.pages.dev');
+    const list = [];
+    if (storedWorker) {
+      list.push(location.origin === storedWorker ? '' : storedWorker);
+    }
+    if (cfAiAvailable) {
+      list.push(cfAiEndpointBase);
+    }
+    if (isHostedOnCf || !location.hostname.endsWith('.github.io')) {
+      list.push('');
+    }
+    if (DEFAULT_CF_WORKER_URL && location.origin !== DEFAULT_CF_WORKER_URL) {
+      list.push(DEFAULT_CF_WORKER_URL);
+    }
+    return [...new Set(list)];
+  }
+
   function stopQuranAudio() {
     if (activeQuranAudio) {
       try {
+        activeQuranAudio.onended = null;
+        activeQuranAudio.onerror = null;
         activeQuranAudio.pause();
         activeQuranAudio.currentTime = 0;
       } catch (_) {}
@@ -355,7 +423,6 @@
       return;
     }
     stopSpeech();
-    stopQuranAudio();
 
     const audio = new Audio(audioUrl);
     activeQuranAudio = audio;
@@ -363,12 +430,20 @@
     btnEl.classList.add('tts-active');
     btnEl.textContent = '⏹ থামান';
 
-    let retriedFoundation = false;
+    let retriedAltCdn = false;
     audio.onended = () => stopQuranAudio();
     audio.onerror = () => {
-      if (!retriedFoundation && audioUrl.includes('verses.quran.com/')) {
-        retriedFoundation = true;
-        audio.src = audioUrl.replace('verses.quran.com/', 'verses.quran.foundation/');
+      if (!retriedAltCdn) {
+        retriedAltCdn = true;
+        if (audioUrl.includes('verses.quran.com/')) {
+          audio.src = audioUrl.replace('verses.quran.com/', 'verses.quran.foundation/');
+        } else if (audioUrl.includes('verses.quran.foundation/')) {
+          audio.src = audioUrl.replace('verses.quran.foundation/', 'verses.quran.com/');
+        } else {
+          stopQuranAudio();
+          showToast('তিলাওয়াত লোড করা যায়নি');
+          return;
+        }
         audio.play().catch(() => {
           stopQuranAudio();
           showToast('তিলাওয়াত লোড করা যায়নি');
@@ -379,52 +454,476 @@
       showToast('তিলাওয়াত লোড করা যায়নি');
     };
     audio.play().catch(() => {
+      if (!retriedAltCdn && audioUrl.includes('verses.quran.com/')) {
+        retriedAltCdn = true;
+        audio.src = audioUrl.replace('verses.quran.com/', 'verses.quran.foundation/');
+        audio.play().catch(() => {
+          stopQuranAudio();
+          showToast('তিলাওয়াত চালু করা যায়নি');
+        });
+        return;
+      }
       stopQuranAudio();
+      showToast('তিলাওয়াত চালু করা যায়নি');
     });
   }
 
+  function resetTtsBtnLabel(btn) {
+    if (!btn) return;
+    btn.classList.remove('tts-active');
+    btn.innerHTML = btn.id === 'drawerSpeakBtn' ? '🔊<span class="r-lbl"> শুনুন</span>' : '🔊 শুনুন';
+  }
+
   function stopSpeech() {
+    ttsSessionSeq++;
     stopQuranAudio();
+    if (ttsSynthTimer) {
+      clearTimeout(ttsSynthTimer);
+      ttsSynthTimer = null;
+    }
+    for (const ctrl of ttsPreloadAborts) {
+      try {
+        ctrl.abort();
+      } catch (_) {}
+    }
+    ttsPreloadAborts = [];
+
+    if (sharedTtsAudio) {
+      try {
+        sharedTtsAudio.onended = null;
+        sharedTtsAudio.onerror = null;
+        sharedTtsAudio.onplaying = null;
+        sharedTtsAudio.pause();
+        sharedTtsAudio.removeAttribute('src');
+        sharedTtsAudio.load();
+      } catch (_) {}
+    }
+    for (const u of ttsBlobUrls) {
+      try {
+        URL.revokeObjectURL(u);
+      } catch (_) {}
+    }
+    ttsBlobUrls.clear();
+
     if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
+      try {
+        window.speechSynthesis.cancel();
+      } catch (_) {}
     }
     if (activeTtsBtn) {
-      activeTtsBtn.classList.remove('tts-active');
-      activeTtsBtn.innerHTML = activeTtsBtn.id === 'drawerSpeakBtn' ? '🔊<span class="r-lbl"> শুনুন</span>' : '🔊 শুনুন';
+      resetTtsBtnLabel(activeTtsBtn);
       activeTtsBtn = null;
     }
   }
 
-  function toggleSpeakText(rawText, btnEl) {
+  function splitRunIntoShortChunks(text, lang, maxLen) {
+    const out = [];
+    const sentences = String(text || '')
+      .split(/(?<=[।॥?!\n؛۔;])\s+/u)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const sent of sentences) {
+      const cps = Array.from(sent);
+      if (cps.length <= maxLen) {
+        if (out.length > 0 && Array.from(out[out.length - 1].text).length + 1 + cps.length <= maxLen) {
+          out[out.length - 1].text += ' ' + sent;
+        } else {
+          out.push({ text: sent, lang });
+        }
+        continue;
+      }
+      // Split long sentences along commas/spaces without cutting words
+      const words = sent.split(/\s+/);
+      let buf = '';
+      for (const w of words) {
+        const candidate = buf ? `${buf} ${w}` : w;
+        if (Array.from(candidate).length <= maxLen) {
+          buf = candidate;
+        } else {
+          if (buf) out.push({ text: buf, lang });
+          if (Array.from(w).length > maxLen) {
+            const wCps = Array.from(w);
+            for (let i = 0; i < wCps.length; i += maxLen) {
+              out.push({ text: wCps.slice(i, i + maxLen).join(''), lang });
+            }
+            buf = '';
+          } else {
+            buf = w;
+          }
+        }
+      }
+      if (buf) out.push({ text: buf, lang });
+    }
+    return out;
+  }
+
+  function buildSpeechChunks(rawText) {
+    const cleaned = repairSpacedBengaliMarks(String(rawText || ''))
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/\*([^*]+)\*/g, '$1')
+      .replace(/^#{1,6}\s+/gm, '')
+      .replace(/\[[০-৯\d]+\]/g, ' ')
+      .replace(/[•●▪▸`~_<>|]/g, ' ')
+      .replace(/\s+\n/g, '\n')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+    if (!cleaned) return [];
+
+    // Separate contiguous Arabic Quran/Hadith spans (>= 6 Arabic chars) from Bengali spans
+    const arRegex = /([\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF][\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\s\u064B-\u065F\u0670\uFD50-\uFDFF\uFE70-\uFEFF۝﴿﴾().,،؛:«»\-]{5,})/gu;
+    const runs = [];
+    let lastIndex = 0;
+    let match;
+    while ((match = arRegex.exec(cleaned)) !== null) {
+      if (match.index > lastIndex) {
+        const before = cleaned.slice(lastIndex, match.index).trim();
+        if (before) runs.push({ text: before, lang: 'bn' });
+      }
+      const arSpan = match[1].replace(/[﴿﴾۝«»]/g, ' ').replace(/\s+/g, ' ').trim();
+      const arLetters = (arSpan.match(/[\u0600-\u06FF]/g) || []).length;
+      if (arLetters >= 5) {
+        runs.push({ text: arSpan, lang: 'ar' });
+      } else if (arSpan) {
+        runs.push({ text: arSpan, lang: 'bn' });
+      }
+      lastIndex = match.index + match[0].length;
+    }
+    if (lastIndex < cleaned.length) {
+      const tail = cleaned.slice(lastIndex).trim();
+      if (tail) runs.push({ text: tail, lang: 'bn' });
+    }
+
+    const chunks = [];
+    for (const r of runs) {
+      const sub = splitRunIntoShortChunks(r.text, r.lang, 175);
+      for (const item of sub) {
+        if (/[A-Za-z\u0980-\u09FF\u0600-\u06FF০-৯\d]/u.test(item.text)) {
+          chunks.push(item);
+        }
+        if (chunks.length >= 40) break;
+      }
+      if (chunks.length >= 40) break;
+    }
+    return chunks;
+  }
+
+  function buildTtsEndpointUrl(base, chunk) {
+    const prefix = base ? `${base}/api/tts` : 'api/tts';
+    return `${prefix}?tl=${encodeURIComponent(chunk.lang || 'bn')}&q=${encodeURIComponent(chunk.text)}`;
+  }
+
+  function waitForSynthVoices(timeoutMs) {
+    return new Promise((resolve) => {
+      if (!window.speechSynthesis) {
+        resolve([]);
+        return;
+      }
+      const existing = window.speechSynthesis.getVoices() || [];
+      if (existing.length > 0) {
+        resolve(existing);
+        return;
+      }
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve(window.speechSynthesis.getVoices() || []);
+      };
+      const timer = setTimeout(finish, timeoutMs || 600);
+      window.speechSynthesis.addEventListener(
+        'voiceschanged',
+        () => {
+          clearTimeout(timer);
+          finish();
+        },
+        { once: true }
+      );
+    });
+  }
+
+  async function speakViaBrowserSynthesis(chunks, btnEl, sessionId) {
     if (!window.speechSynthesis) {
-      showToast('দুঃখিত, এই ব্রাউজারে অডিও সাপোর্ট নেই');
+      if (sessionId === ttsSessionSeq) {
+        stopSpeech();
+        showToast('অডিও চালাতে ইন্টারনেট সংযোগ চেক করুন');
+      }
       return;
     }
+
+    const voices = await waitForSynthVoices(650);
+    if (sessionId !== ttsSessionSeq) return;
+
+    // v24.6 — Prefer male voice for AI replies
+    const isMale = (v) => {
+      const g = (v.gender || '').toLowerCase();
+      const n = (v.name || '').toLowerCase();
+      return g === 'male' || /male|man|boy|রব|পুরুষ|পুরুষের/.test(n);
+    };
+    const isFemale = (v) => {
+      const g = (v.gender || '').toLowerCase();
+      const n = (v.name || '').toLowerCase();
+      return g === 'female' || /female|woman|girl|মেয়ে|মহিলা|মেয়ের/.test(n);
+    };
+    const bnVoices = voices.filter(
+      (v) => /bn[-_]?BD/i.test(v.lang) || /^bn/i.test(v.lang) || /bengali|bangla/i.test(v.name || '')
+    );
+    const bnVoice =
+      bnVoices.find(isMale) ||
+      bnVoices.find((v) => !isFemale(v)) ||
+      bnVoices[0] ||
+      voices.find((v) => /bn[-_]?BD/i.test(v.lang)) ||
+      voices.find((v) => /^bn/i.test(v.lang)) ||
+      voices.find((v) => /bengali|bangla/i.test(v.name || ''));
+    const arVoices = voices.filter((v) => /^ar/i.test(v.lang) || /arabic/i.test(v.name || ''));
+    const arVoice = arVoices.find(isMale) || arVoices[0];
+
+    const needsBn = chunks.some((c) => c.lang === 'bn' && /[\u0980-\u09FF]/.test(c.text));
+    if (needsBn && !bnVoice) {
+      // Device OS lacks a Bengali voice (common on Windows desktop) and cloud TTS was unreachable
+      stopSpeech();
+      showToast('বাংলা ভয়েস চালাতে ইন্টারনেট সংযোগ সচল রাখুন');
+      return;
+    }
+
+    try {
+      window.speechSynthesis.cancel();
+    } catch (_) {}
+
+    let idx = 0;
+    const speakNext = () => {
+      if (sessionId !== ttsSessionSeq) return;
+      if (idx >= chunks.length) {
+        stopSpeech();
+        return;
+      }
+      const seg = chunks[idx++];
+      const utter = new SpeechSynthesisUtterance(seg.text);
+      if (seg.lang === 'ar') {
+        if (arVoice) utter.voice = arVoice;
+        utter.lang = arVoice ? arVoice.lang : 'ar-SA';
+        utter.rate = 0.92;
+      } else {
+        if (bnVoice) utter.voice = bnVoice;
+        utter.lang = bnVoice ? bnVoice.lang : 'bn-BD';
+        utter.rate = 0.96;
+      }
+      utter.onstart = () => {
+        if (sessionId === ttsSessionSeq && activeTtsBtn === btnEl) {
+          btnEl.textContent = '⏹ থামান';
+        }
+      };
+      utter.onend = () => speakNext();
+      utter.onerror = () => {
+        if (idx < chunks.length) speakNext();
+        else stopSpeech();
+      };
+      window.speechSynthesis.speak(utter);
+    };
+
+    ttsSynthTimer = setTimeout(speakNext, 65);
+  }
+
+  // v23.0 — Unlock shared HTMLAudioElement during user's microphone tap gesture so hands-free auto-reply plays smoothly on iOS/Android
+  function unlockSharedAudioGesture() {
+    if (!sharedTtsAudio) return;
+    try {
+      const prevMuted = sharedTtsAudio.muted;
+      sharedTtsAudio.muted = true;
+      sharedTtsAudio.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+      const p = sharedTtsAudio.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          sharedTtsAudio.pause();
+          sharedTtsAudio.currentTime = 0;
+          sharedTtsAudio.muted = prevMuted;
+        }).catch(() => {
+          sharedTtsAudio.muted = prevMuted;
+        });
+      } else {
+        sharedTtsAudio.muted = prevMuted;
+      }
+    } catch (_) {}
+  }
+
+  function autoSpeakCardAnswer(cardEl) {
+    if (!cardEl) return;
+    const speakBtn = cardEl.querySelector('[data-speak-text]');
+    if (!speakBtn) return;
+    let payload = speakBtn.getAttribute('data-speak-text') || '';
+    const headTxt = cardEl.querySelector('.ai-headline')?.textContent?.trim() || '';
+    const streamBodyEl = cardEl.querySelector('.ai-stream-body');
+    const slotEl = cardEl.querySelector('[data-llm-slot]');
+    const liveBody = (streamBodyEl ? streamBodyEl.innerText : slotEl ? slotEl.innerText : '').trim();
+    if (liveBody && (!payload.trim() || liveBody.length > payload.length * 0.7)) {
+      payload = headTxt ? `${headTxt}। ${liveBody}` : liveBody;
+    }
+    if (payload.trim()) {
+      toggleSpeakText(payload, speakBtn);
+    }
+  }
+
+  // v23.0 — Build clean Dawah-formatted share message (Question + concise verdict + citation + deep link)
+  function buildFormattedSharePayload(cardEl, fallbackQ) {
+    const data = cardEl && cardEl._cardData ? cardEl._cardData : null;
+    const q = String((data && data.query) || fallbackQ || '').trim();
+    const filterParam = activeFilter && activeFilter !== 'all' ? `&f=${encodeURIComponent(activeFilter)}` : '';
+    const shareUrl = `${location.origin}${location.pathname}?q=${encodeURIComponent(q)}${filterParam}`;
+
+    let rawAnswer = '';
+    if (cardEl) {
+      const streamBodyEl = cardEl.querySelector('.ai-stream-body');
+      if (streamBodyEl && streamBodyEl.innerText.trim()) {
+        rawAnswer = streamBodyEl.innerText.trim();
+      }
+    }
+    if (!rawAnswer && data) {
+      rawAnswer = String(data.ai_generated || data.direct_answer || '').trim();
+    }
+    const cleanSummary = rawAnswer
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const shortSummary =
+      cleanSummary.length > 320 ? cleanSummary.slice(0, 317).replace(/\s+\S*$/, '') + '…' : cleanSummary;
+
+    const srcName =
+      (data && (data.primary_source_name || data.sources?.[0]?.source_name || data.external_sources?.[0]?.source_name)) ||
+      'DAWAH X · কুরআন ও সহীহ সুন্নাহ';
+
+    const lines = [];
+    if (q) lines.push(`🕌 *প্রশ্ন:* ${q}`);
+    if (shortSummary) lines.push(`✅ *সংক্ষিপ্ত উত্তর:* ${shortSummary}`);
+    lines.push(`📚 *সূত্র:* ${srcName}`);
+    lines.push(`🔗 *সম্পূর্ণ দলিলসহ দেখুন:*\n${shareUrl}`);
+
+    return {
+      question: q,
+      shareUrl,
+      formattedText: lines.join('\n\n'),
+    };
+  }
+
+  function toggleSpeakText(rawText, btnEl) {
     if (activeTtsBtn === btnEl) {
       stopSpeech();
       return;
     }
     stopSpeech();
-    const clean = String(rawText || '')
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/\*([^*]+)\*/g, '$1')
-      .replace(/https?:\/\/\S+/g, '')
-      .trim();
-    if (!clean) return;
 
-    const utter = new SpeechSynthesisUtterance(clean.slice(0, 2600));
-    const voices = window.speechSynthesis.getVoices() || [];
-    const bnVoice = voices.find((v) => /bn[-_]?BD/i.test(v.lang)) || voices.find((v) => /^bn/i.test(v.lang));
-    if (bnVoice) utter.voice = bnVoice;
-    utter.lang = bnVoice ? bnVoice.lang : 'bn-BD';
-    utter.rate = 0.96;
+    const chunks = buildSpeechChunks(rawText);
+    if (!chunks.length) {
+      showToast('শোনার মতো কোনো লেখা পাওয়া যায়নি');
+      return;
+    }
 
+    const sessionId = ttsSessionSeq;
     activeTtsBtn = btnEl;
     btnEl.classList.add('tts-active');
-    btnEl.textContent = '⏹ থামান';
-    utter.onend = () => stopSpeech();
-    utter.onerror = () => stopSpeech();
-    window.speechSynthesis.speak(utter);
+    btnEl.textContent = '⏳ লোড...';
+
+    const bases = getVoiceApiBases();
+    if (!sharedTtsAudio || !bases.length) {
+      speakViaBrowserSynthesis(chunks, btnEl, sessionId);
+      return;
+    }
+
+    let baseIdx = 0;
+    let chunkIdx = 0;
+    const preloadedMap = new Map();
+
+    const preloadChunk = (targetIdx, base) => {
+      if (targetIdx >= chunks.length || preloadedMap.has(targetIdx)) return;
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      if (ctrl) ttsPreloadAborts.push(ctrl);
+      const url = buildTtsEndpointUrl(base, chunks[targetIdx]);
+      fetch(url, { mode: 'cors', signal: ctrl ? ctrl.signal : undefined })
+        .then((res) => {
+          if (!res.ok) throw new Error('tts_http_' + res.status);
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (ct && !ct.includes('audio') && !ct.includes('octet-stream')) {
+            throw new Error('tts_not_audio');
+          }
+          return res.blob();
+        })
+        .then((blob) => {
+          if (sessionId !== ttsSessionSeq || !blob || blob.size < 200) return;
+          const objUrl = URL.createObjectURL(blob);
+          ttsBlobUrls.add(objUrl);
+          preloadedMap.set(targetIdx, objUrl);
+        })
+        .catch(() => {});
+    };
+
+    const playCurrentChunk = () => {
+      if (sessionId !== ttsSessionSeq) return;
+      if (chunkIdx >= chunks.length) {
+        stopSpeech();
+        return;
+      }
+
+      const activeBase = bases[baseIdx];
+      const readyBlobUrl = preloadedMap.get(chunkIdx);
+      const srcUrl = readyBlobUrl || buildTtsEndpointUrl(activeBase, chunks[chunkIdx]);
+
+      sharedTtsAudio.onplaying = () => {
+        if (sessionId !== ttsSessionSeq) return;
+        if (activeTtsBtn === btnEl) {
+          btnEl.textContent = '⏹ থামান';
+        }
+        preloadChunk(chunkIdx + 1, activeBase);
+        if (chunkIdx + 2 < chunks.length) {
+          preloadChunk(chunkIdx + 2, activeBase);
+        }
+      };
+
+      sharedTtsAudio.onended = () => {
+        if (sessionId !== ttsSessionSeq) return;
+        chunkIdx++;
+        playCurrentChunk();
+      };
+
+      sharedTtsAudio.onerror = () => {
+        if (sessionId !== ttsSessionSeq) return;
+        if (chunkIdx === 0 && baseIdx + 1 < bases.length) {
+          baseIdx++;
+          preloadedMap.clear();
+          playCurrentChunk();
+          return;
+        }
+        if (chunkIdx === 0) {
+          speakViaBrowserSynthesis(chunks, btnEl, sessionId);
+          return;
+        }
+        chunkIdx++;
+        playCurrentChunk();
+      };
+
+      sharedTtsAudio.src = srcUrl;
+      sharedTtsAudio.playbackRate = 1.0;
+      const playPromise = sharedTtsAudio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch((err) => {
+          if (sessionId !== ttsSessionSeq) return;
+          if (err && err.name === 'AbortError') return;
+          if (chunkIdx === 0 && baseIdx + 1 < bases.length) {
+            baseIdx++;
+            preloadedMap.clear();
+            playCurrentChunk();
+            return;
+          }
+          if (chunkIdx === 0) {
+            speakViaBrowserSynthesis(chunks, btnEl, sessionId);
+          } else {
+            stopSpeech();
+          }
+        });
+      }
+    };
+
+    // Trigger Chunk 0 synchronously inside user gesture so mobile Safari/Chrome unlock sharedTtsAudio
+    playCurrentChunk();
   }
 
   function updateLivePrayerBadge() {
@@ -793,14 +1292,29 @@
       return;
     }
 
+    const waShareBtn = e.target.closest('[data-whatsapp-share]');
+    if (waShareBtn) {
+      e.preventDefault();
+      const cardEl = waShareBtn.closest('.msg-ai-card, .msg-ai-chat');
+      const qFallback = waShareBtn.getAttribute('data-whatsapp-share') || '';
+      const { formattedText } = buildFormattedSharePayload(cardEl, qFallback);
+      const waUrl = `https://wa.me/?text=${encodeURIComponent(formattedText)}`;
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
     const shareQBtn = e.target.closest('[data-share-q]');
     if (shareQBtn) {
+      const cardEl = shareQBtn.closest('.msg-ai-card, .msg-ai-chat');
       const qText = shareQBtn.getAttribute('data-share-q') || '';
-      const shareUrl = `${location.origin}${location.pathname}?q=${encodeURIComponent(qText)}`;
+      const { shareUrl, formattedText } = buildFormattedSharePayload(cardEl, qText);
       if (navigator.share && window.matchMedia('(max-width: 900px)').matches) {
-        navigator.share({ title: `DAWAH X AI — ${qText}`, url: shareUrl }).catch(() => {});
+        navigator.share({ title: `DAWAH X AI — ${qText}`, text: formattedText }).catch(() => {});
       } else {
-        navigator.clipboard.writeText(shareUrl).then(() => {
+        navigator.clipboard.writeText(formattedText).then(() => {
+          showToast('✓ দলিলসহ উত্তর ও সরাসরি লিংক কপি হয়েছে!');
+        }).catch(() => {
+          navigator.clipboard.writeText(shareUrl).catch(() => {});
           showToast('✓ প্রশ্নের লিংক কপি হয়েছে!');
         });
       }
@@ -809,7 +1323,18 @@
 
     const speakBtn = e.target.closest('[data-speak-text]');
     if (speakBtn) {
-      toggleSpeakText(speakBtn.getAttribute('data-speak-text'), speakBtn);
+      let payload = speakBtn.getAttribute('data-speak-text') || '';
+      const cardEl = speakBtn.closest('.msg-ai-card, .msg-ai-chat');
+      if (cardEl) {
+        const headTxt = cardEl.querySelector('.ai-headline')?.textContent?.trim() || '';
+        const streamBodyEl = cardEl.querySelector('.ai-stream-body');
+        const slotEl = cardEl.querySelector('[data-llm-slot]');
+        const liveBody = (streamBodyEl ? streamBodyEl.innerText : slotEl ? slotEl.innerText : '').trim();
+        if (liveBody && (!payload.trim() || liveBody.length > payload.length * 0.75)) {
+          payload = headTxt ? `${headTxt}। ${liveBody}` : liveBody;
+        }
+      }
+      toggleSpeakText(payload, speakBtn);
       return;
     }
 
@@ -817,6 +1342,8 @@
     if (bmBtn) {
       const key = bmBtn.getAttribute('data-bookmark-key');
       const title = bmBtn.getAttribute('data-bookmark-title') || 'সংরক্ষিত উত্তর';
+      const cardEl = bmBtn.closest('.msg-ai-card, .msg-ai-chat');
+      const cData = cardEl && cardEl._cardData ? cardEl._cardData : null;
       const bookmarks = loadStoredJson(BOOKMARKS_KEY, []);
       const exists = bookmarks.some((b) => b.key === key);
       let next;
@@ -825,7 +1352,16 @@
         bmBtn.classList.remove('bookmarked');
         bmBtn.textContent = '🔖 সংরক্ষণ';
       } else {
-        next = [{ key, title: title.slice(0, 75), savedAt: Date.now() }, ...bookmarks].slice(0, 20);
+        const offlineSnap = cData
+          ? {
+              headline: cData.headline || title,
+              source_name: cData.primary_source_name || cData.sources?.[0]?.source_name || 'DAWAH X',
+              url: cData.primary_url || cData.sources?.[0]?.dawahx_url || '',
+              body: cData.ai_generated || [cData.direct_answer, ...(cData.explanation_paragraphs || [])].filter(Boolean).join('\n\n'),
+              evidences: (cData.evidences || []).slice(0, 4),
+            }
+          : null;
+        next = [{ key, title: title.slice(0, 75), savedAt: Date.now(), offlineSnap }, ...bookmarks].slice(0, 20);
         bmBtn.classList.add('bookmarked');
         bmBtn.textContent = '✓ সংরক্ষিত';
       }
@@ -1087,7 +1623,7 @@
         const bnRaw = h.translations?.[0]?.text || '';
         const bn = String(bnRaw).replace(/<sup[^>]*>[\s\S]*?<\/sup>/gi, '').replace(/<[^>]+>/g, '').trim();
         if (!bn && !ar) continue;
-        const audioUrl = `https://verses.quran.com/Alafasy/mp3/${ch.padStart(3, '0')}${ay.padStart(3, '0')}.mp3`;
+        const audioUrl = `https://verses.quran.foundation/Alafasy/mp3/${ch.padStart(3, '0')}${ay.padStart(3, '0')}.mp3`;
         const qUrl = `https://quran.com/${ch}/${ay}`;
         const vKeyBn = toBnNum(vKey);
         extList.push({
@@ -1125,9 +1661,20 @@
     targetEl,
     answerCard,
     historySnapshot,
-    bypassCache = false
+    bypassCache = false,
+    autoSpeak = false
   ) {
-    if (!targetEl || data.is_deterministic_tool) return;
+    if (!targetEl || data.is_deterministic_tool) {
+      if (autoSpeak) autoSpeakCardAnswer(answerCard);
+      return;
+    }
+    if (data.is_verbatim_card && !bypassCache) {
+      if (answerCard) {
+        answerCard._regenCtx = { question, data, slot: targetEl, historySnapshot };
+      }
+      if (autoSpeak) autoSpeakCardAnswer(answerCard);
+      return;
+    }
 
     if (answerCard && !answerCard._origFallbackHtml) {
       answerCard._origFallbackHtml = targetEl.innerHTML;
@@ -1142,10 +1689,13 @@
       data.is_chat ||
         data.status === 'conversational' ||
         data.status === 'not_found' ||
+        data.status === 'offline' ||
         data.status === 'grounded_external'
     );
     const mode =
-      data.status === 'not_found' || data.status === 'grounded_external'
+      data.status === 'not_found' ||
+      data.status === 'offline' ||
+      data.status === 'grounded_external'
         ? 'not_found_islamic'
         : hasRag && !data.is_chat
           ? 'grounded'
@@ -1156,9 +1706,17 @@
 
     const applyExternalMetaToCard = (extList, upgradedGrounded) => {
       if (Array.isArray(extList) && extList.length > 0) {
-        data.external_sources = extList;
+        const merged = [...(Array.isArray(data.external_sources) ? data.external_sources : [])];
+        const seenUrls = new Set(merged.map((x) => x && x.url).filter(Boolean));
+        for (const item of extList) {
+          if (item && item.url && !seenUrls.has(item.url)) {
+            seenUrls.add(item.url);
+            merged.push(item);
+          }
+        }
+        data.external_sources = merged.slice(0, 5);
         if (extSlotEl) {
-          extSlotEl.innerHTML = buildExternalSourcesHtml(extList);
+          extSlotEl.innerHTML = buildExternalSourcesHtml(data.external_sources);
         }
       }
       if (upgradedGrounded) {
@@ -1173,12 +1731,8 @@
     };
 
     // 1. Instant Client Cache Hit for grounded queries (unless regenerating)
-    if (
-      !bypassCache &&
-      (mode === 'grounded' || mode === 'not_found_islamic') &&
-      !(historySnapshot && historySnapshot.length && question.length <= 50)
-    ) {
-      const cached = getCachedGroundedAnswer(question, data.primary_key);
+    if (!bypassCache && (mode === 'grounded' || mode === 'not_found_islamic')) {
+      const cached = getCachedGroundedAnswer(question, data.primary_key, historySnapshot);
       if (cached && cached.text) {
         applyExternalMetaToCard(cached.external_sources, cached.upgraded_grounded);
         const srcTag =
@@ -1196,14 +1750,25 @@
             ? `<details class="verbatim-details"><summary>📜 মূল ফতোয়ার হুবহু অংশ দেখুন</summary>${fallbackHtml}</details>`
             : '');
         applyGeneratedAnswerToCard(answerCard, data, cached.text);
+        if (autoSpeak) autoSpeakCardAnswer(answerCard);
         return;
       }
     }
 
     if (!cfAiAvailable) {
       if (mode === 'not_found_islamic') {
-        await tryBrowserDirectQuranFallback(question, data, targetEl, answerCard, applyExternalMetaToCard);
+        const recovered = await tryBrowserDirectQuranFallback(
+          question,
+          data,
+          targetEl,
+          answerCard,
+          applyExternalMetaToCard
+        );
+        if (!recovered) {
+          reportUnansweredQuestionClient(question);
+        }
       }
+      if (autoSpeak) autoSpeakCardAnswer(answerCard);
       return;
     }
 
@@ -1445,7 +2010,14 @@
         if (statusSpan) statusSpan.textContent = '✓ দলিলভিত্তিক বিস্তারিত বিশ্লেষণ';
         applyGeneratedAnswerToCard(answerCard, data, cleaned);
         if ((mode === 'grounded' && data.primary_key) || wasUpgradedGrounded) {
-          putCachedGroundedAnswer(question, data.primary_key, cleaned, receivedExtSources, wasUpgradedGrounded);
+          putCachedGroundedAnswer(
+            question,
+            data.primary_key,
+            cleaned,
+            receivedExtSources,
+            wasUpgradedGrounded,
+            historySnapshot
+          );
         }
         return;
       }
@@ -1466,7 +2038,14 @@
             ((mode === 'grounded' && data.primary_key) || wasUpgradedGrounded) &&
             isCompleteSentence(finalTxt)
           ) {
-            putCachedGroundedAnswer(question, data.primary_key, finalTxt, receivedExtSources, wasUpgradedGrounded);
+            putCachedGroundedAnswer(
+              question,
+              data.primary_key,
+              finalTxt,
+              receivedExtSources,
+              wasUpgradedGrounded,
+              historySnapshot
+            );
           }
           return;
         }
@@ -1480,11 +2059,15 @@
           applyExternalMetaToCard
         );
         if (recovered) return;
+        reportUnansweredQuestionClient(question);
       }
       targetEl.innerHTML = fallbackHtml;
     } finally {
       if (activeStreamAbort === abortCtrl) {
         activeStreamAbort = null;
+      }
+      if (autoSpeak && !(abortCtrl && abortCtrl.signal.aborted && !loopStoppedClientSide)) {
+        autoSpeakCardAnswer(answerCard);
       }
     }
   }
@@ -1496,6 +2079,8 @@
     let statusBadgeHtml = '';
     if (data.status === 'not_found') {
       statusBadgeHtml = `<span class="badge-notfound">⚠ সরাসরি উত্তর পাওয়া যায়নি</span>`;
+    } else if (data.status === 'offline') {
+      statusBadgeHtml = `<span class="badge-notfound">⚠ নেটওয়ার্ক ছাড়া অবস্থান</span>`;
     } else if (data.status === 'conversational') {
       statusBadgeHtml = `<span class="badge-verified">✓ DAWAH X AI</span>`;
     } else {
@@ -1521,8 +2106,59 @@
     const rawExplanationHtml = (data.explanation_paragraphs || [])
       .map((p) => `<p>${formatRichText(p)}</p>`)
       .join('');
+
+    // ===== v23.1 Contextual Citations (প্রসঙ্গ উদ্ধৃতি) =====
+    // Build inline [১][২] markers in the answer and a citation strip showing
+    // the exact source + short context quote behind each claim.
+    const citationSources = (data.sources || []).slice(0, 4).map((s, i) => ({
+      n: i + 1,
+      title: s.title || s.clean_title || `উৎস ${i + 1}`,
+      sourceName: s.source_name || s.source_site || 'DAWAH X',
+      url: s.dawahx_url || s.url || s.share_url || '',
+      excerpt: s.excerpt || s.full_text || '',
+    }));
+    const hasCitations = citationSources.length > 0;
+    // Inline-cite: mark the first N source titles inside the direct answer so
+    // each claim visibly points to its source.
+    const citeInline = (text) => {
+      if (!hasCitations || !text) return text;
+      let out = String(text);
+      citationSources.forEach((c) => {
+        if (!c.title) return;
+        const re = new RegExp(`(\\b${c.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b)`, 'u');
+        if (re.test(out) && !out.includes(`[${c.n}]`)) {
+          out = out.replace(re, `$1 [${c.n}]`);
+        }
+      });
+      return out;
+    };
+    const citationStripHtml = hasCitations
+      ? `
+        <div class="citation-strip">
+          <div class="citation-head">📜 প্রসঙ্গ উদ্ধৃতি — উত্তরের প্রতিটি দাবির মূল উৎস</div>
+          <ol class="citation-list">
+            ${citationSources
+              .map(
+                (c) => `
+              <li>
+                <span class="cite-num">[${c.n}]</span>
+                <div class="cite-body">
+                  <a href="${escHtml(c.url)}" target="_blank" rel="noopener noreferrer" class="cite-link">${escHtml(c.sourceName)}: ${escHtml(c.title)} ↗</a>
+                  ${
+                    c.excerpt
+                      ? `<p class="cite-excerpt">“${escHtml(String(c.excerpt).slice(0, 160))}${String(c.excerpt).length > 160 ? '…' : ''}”</p>`
+                      : ''
+                  }
+                </div>
+              </li>`
+              )
+              .join('')}
+          </ol>
+        </div>`
+      : '';
+
     const explanationHtml = data.ai_generated
-      ? data.is_chat || data.status === 'conversational' || data.status === 'not_found'
+      ? data.is_chat || data.status === 'conversational' || data.status === 'not_found' || data.status === 'offline'
         ? `<div class="ai-stream-body">${formatRichText(data.ai_generated)}</div>`
         : `<div class="ai-stream-box"><div class="ai-stream-head"><span>✓ দলিলভিত্তিক বিস্তারিত বিশ্লেষণ</span><small>${escHtml(savedSrcLabel)}</small></div><div class="ai-stream-body">${formatRichText(data.ai_generated)}</div></div>` +
           (rawExplanationHtml
@@ -1561,6 +2197,35 @@
           if (s.category && s.category !== s.source_name) metaParts.push(s.category);
           if (s.author) metaParts.push('লেখক: ' + s.author);
           if (s.pub_date) metaParts.push(s.pub_date);
+
+          const isHexArticleKey = /^[0-9a-f]{14}$/i.test(String(s.key || ''));
+          let inlineReadBtn = '';
+          if (isHexArticleKey) {
+            inlineReadBtn = `<button type="button" class="src-action-btn" data-read-key="${escHtml(s.key)}">📄 সম্পূর্ণ লেখা পড়ুন</button>`;
+          } else if (s.full_text && String(s.full_text).length > 30) {
+            const dxInlineId = 'ext_' + (++extSourceSeq);
+            extSourceRegistry.set(dxInlineId, {
+              source_site: 'DAWAH X',
+              source_name: s.source_name || 'DAWAH X',
+              title: s.title || s.clean_title,
+              url: s.dawahx_url,
+              audio_url: s.audio_url || '',
+              excerpt: s.excerpt || '',
+              full_text: s.full_text,
+            });
+            inlineReadBtn = `<button type="button" class="src-action-btn" data-read-ext-id="${dxInlineId}">📄 এখানেই পড়ুন</button>`;
+          }
+
+          const validAudio =
+            s.audio_url && /^https:\/\/verses\.quran\.(?:com|foundation)\//i.test(String(s.audio_url))
+              ? String(s.audio_url)
+              : '';
+          const audioBtn = validAudio
+            ? `<button type="button" class="src-action-btn" data-play-quran-audio="${escHtml(validAudio)}">🎧 তিলাওয়াত</button>`
+            : '';
+
+          const extLabel = s.doc_type === 'book' ? '📖 বইটি পড়ুন ↗' : 'মূল সাইটে দেখুন ↗';
+
           return `
             <div class="source-ref-card">
               <div class="src-top-row">
@@ -1571,11 +2236,10 @@
                 <span>${escHtml(metaParts.join(' · '))}</span>
               </div>
               <div class="src-btn-row">
-                <button type="button" class="src-action-btn" data-read-key="${escHtml(s.key)}">
-                  📄 সম্পূর্ণ লেখা পড়ুন
-                </button>
+                ${inlineReadBtn}
+                ${audioBtn}
                 <a href="${escHtml(s.dawahx_url)}" target="_blank" rel="noopener noreferrer" class="src-action-btn gold-link">
-                  মূল সাইটে দেখুন ↗
+                  ${extLabel}
                 </a>
               </div>
             </div>`;
@@ -1617,10 +2281,12 @@
       data.is_chat ||
       data.status === 'conversational' ||
       data.status === 'not_found' ||
+      data.status === 'offline' ||
       data.status === 'grounded_external'
     ) {
       const wrap = document.createElement('article');
       wrap.className = 'msg-ai-chat';
+      wrap._cardData = data;
 
       const quickChips = (data.follow_ups || [])
         .map((fq) => `<button type="button" class="followup-chip" data-q="${escHtml(fq)}">${escHtml(fq)}</button>`)
@@ -1632,24 +2298,47 @@
           ? `<div data-notfound-action="1" style="margin-top:6px;"><a href="${escHtml(data.ask_team_url || 'https://ebrahim-ead.github.io/DAWAH-X/ask.html')}" target="_blank" rel="noopener noreferrer" class="src-action-btn gold-link">✉ শরঈ প্রশ্ন হলে DAWAH X টিমে পাঠান ↗</a></div>`
           : '';
 
+      // v23.1 Auto-response rephrase chips for unanswered questions
+      const rephraseChips =
+        data.status === 'not_found' && Array.isArray(data.rephrase_suggestions) && data.rephrase_suggestions.length
+          ? `<div class="rephrase-suggestions">
+              <div class="rephrase-label">🔄 প্রশ্নটি একটু ভিন্নভাবে আবার চেষ্টা করুন:</div>
+              <div class="rephrase-chips">${data.rephrase_suggestions
+                .map((rs) => `<button type="button" class="followup-chip rephrase-chip" data-q="${escHtml(rs)}" title="এই প্রস্তাব দিয়ে আবার খুঁজুন">${escHtml(rs)}</button>`)
+                .join('')}</div>
+            </div>`
+          : '';
+
       const ttsChatPayload = data.ai_generated || [data.direct_answer, ...(data.explanation_paragraphs || [])].join(' ');
+      const showShareOnBubble =
+        Boolean(data.query) &&
+        (data.status === 'grounded_external' ||
+          (Array.isArray(data.external_sources) && data.external_sources.length > 0) ||
+          (Array.isArray(data.sources) && data.sources.length > 0));
+      const bubbleShareBtns = showShareOnBubble
+        ? `<button type="button" class="mini-btn src-action-btn wa-share-btn" style="padding:3px 9px;font-size:12px;" data-whatsapp-share="${escHtml(data.query)}">📲 WhatsApp</button>` +
+          `<button type="button" class="mini-btn" style="padding:3px 9px;font-size:12px;" data-share-q="${escHtml(data.query)}">🔗 শেয়ার</button>`
+        : '';
       wrap.innerHTML = `
         <div class="ai-avatar-dot" title="DAWAH X AI">
           <img src="logo-icon.webp" alt="DX" />
         </div>
         <div class="ai-chat-bubble">
           <div data-llm-slot>
-            ${data.ai_generated ? explanationHtml : `<p>${formatRichText(data.direct_answer)}</p>${explanationHtml}`}
+            ${data.ai_generated ? explanationHtml : `<p>${formatRichText(citeInline(data.direct_answer))}</p>${explanationHtml}`}
           </div>
+          ${citationStripHtml}
           ${dalilHtml}
           ${sourcesHtml}
           <div data-ext-sources-slot>${extSourcesHtml}</div>
           ${videosHtml}
           ${notFoundAction}
+          ${rephraseChips}
           ${quickHtml}
           <div class="chat-bubble-tools">
             <button type="button" class="mini-btn" style="padding:3px 9px;font-size:12px;" data-speak-text="${escHtml(ttsChatPayload)}">🔊 শুনুন</button>
             <button type="button" class="mini-btn" style="padding:3px 9px;font-size:12px;" data-regenerate-card="1">🔄 পুনরায়</button>
+            ${bubbleShareBtns}
           </div>
         </div>
       `;
@@ -1701,10 +2390,12 @@
       data.primary_url ? `সূত্র: ${data.primary_url}` : `ওয়েবসাইট: https://ebrahim-ead.github.io/DAWAH-X/`,
     ].join('\n\n');
 
+    card._cardData = data;
     const ttsFullText = [data.headline, data.ai_generated || data.direct_answer, ...(data.ai_generated ? [] : data.explanation_paragraphs || [])].join('। ');
-    const isBookmarked = data.primary_key && loadStoredJson(BOOKMARKS_KEY, []).some((b) => b.key === data.primary_key);
-    const bookmarkBtnHtml = data.primary_key
-      ? `<button type="button" class="mini-btn ${isBookmarked ? 'bookmarked' : ''}" data-bookmark-key="${escHtml(data.primary_key)}" data-bookmark-title="${escHtml(data.headline)}">${isBookmarked ? '✓ সংরক্ষিত' : '🔖 সংরক্ষণ'}</button>`
+    const bmKey = data.primary_key || data.sources?.[0]?.key || '';
+    const isBookmarked = bmKey && loadStoredJson(BOOKMARKS_KEY, []).some((b) => b.key === bmKey);
+    const bookmarkBtnHtml = bmKey
+      ? `<button type="button" class="mini-btn ${isBookmarked ? 'bookmarked' : ''}" data-bookmark-key="${escHtml(bmKey)}" data-bookmark-title="${escHtml(data.headline || data.query || 'সংরক্ষিত উত্তর')}">${isBookmarked ? '✓ সংরক্ষিত' : '🔖 সংরক্ষণ'}</button>`
       : '';
 
     card.innerHTML = `
@@ -1716,9 +2407,10 @@
       ${scenarioHtml}
       <div class="ai-direct-verdict">
         <strong class="verdict-lbl">মূল সিদ্ধান্ত:</strong>
-        <span>${formatRichText(data.direct_answer)}</span>
+        <span>${formatRichText(citeInline(data.direct_answer))}</span>
       </div>
       <div class="ai-explanation" data-llm-slot>${explanationHtml}</div>
+      ${citationStripHtml}
       ${seriesHtml}
       ${dalilHtml}
       ${sourcesHtml}
@@ -1730,6 +2422,7 @@
         ${bookmarkBtnHtml}
         <button type="button" class="mini-btn" data-copy-answer="${escHtml(plainCopyText)}">📋 কপি</button>
         <button type="button" class="mini-btn" data-regenerate-card="1">🔄 পুনরায়</button>
+        <button type="button" class="mini-btn src-action-btn wa-share-btn" data-whatsapp-share="${escHtml(data.query || data.headline || '')}">📲 WhatsApp</button>
         <button type="button" class="mini-btn" data-share-q="${escHtml(data.query || data.headline || '')}">🔗 শেয়ার</button>
       </div>
     `;
@@ -1737,8 +2430,10 @@
     return card;
   }
 
-  async function submitQuestion(question) {
+  async function submitQuestion(question, opts = {}) {
     if (isAsking) return;
+    // v24.6 — Voice is opt-in only: never auto-play. User must click "শুনুন" explicitly.
+    const autoSpeakReply = false;
     abortActiveStream();
     stopSpeech();
     isAsking = true;
@@ -1807,7 +2502,7 @@
       answerCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
       const slot = answerCard.querySelector('[data-llm-slot]');
-      maybeEnhanceWithBrowserLLM(question, data, slot, answerCard, historySnapshot);
+      maybeEnhanceWithBrowserLLM(question, data, slot, answerCard, historySnapshot, false, autoSpeakReply);
     } catch (_) {
       loader.remove();
       const errCard = document.createElement('div');
@@ -1830,8 +2525,10 @@
 
     const brandLbl = readerDrawer.querySelector('.drawer-brand-lbl');
     if (brandLbl) {
-      brandLbl.textContent =
-        String(item.source_site || '').toLowerCase().includes('quran')
+      const siteTag = String(item.source_site || item.url || '').toLowerCase();
+      brandLbl.textContent = siteTag.includes('dawah')
+        ? 'DAWAH X — মূল গ্রন্থ ও দলিল'
+        : siteTag.includes('quran')
           ? 'Quran.com — মূল আয়াত ও তাফসীর'
           : 'HadithBD — মূল হাদীস ও দলিল';
     }
@@ -1900,6 +2597,38 @@
     contentEl.innerHTML = '<div class="spinner"></div>';
     extUrlEl.href = `https://ebrahim-ead.github.io/DAWAH-X/read.html?k=${encodeURIComponent(key)}`;
 
+    const renderOfflineBookmarkSnap = () => {
+      const bmList = loadStoredJson(BOOKMARKS_KEY, []);
+      const foundBm = bmList.find((b) => b && b.key === key && b.offlineSnap);
+      if (!foundBm || !foundBm.offlineSnap) return false;
+      const snap = foundBm.offlineSnap;
+      activeReaderDoc = {
+        title: snap.headline || foundBm.title,
+        source_name: snap.source_name || 'DAWAH X',
+        dawahx_url: snap.url || `https://ebrahim-ead.github.io/DAWAH-X/`,
+        share_url: snap.url || location.href,
+      };
+      titleEl.textContent = snap.headline || foundBm.title;
+      metaEl.textContent = `${snap.source_name || 'DAWAH X'} · অফলাইনে সংরক্ষিত`;
+      if (snap.url) extUrlEl.href = snap.url;
+      const evHtml =
+        Array.isArray(snap.evidences) && snap.evidences.length
+          ? `<div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--line);"><strong>📖 দলিলসমূহ:</strong><ul>${snap.evidences
+              .map((ev) => `<li>${formatRichText(ev.text)} <small>(${escHtml(ev.source_name || '')})</small></li>`)
+              .join('')}</ul></div>`
+          : '';
+      const formatted = `<div style="line-height:1.9;">${formatRichText(snap.body || '')}</div>${evHtml}`;
+      activeReaderBaseHtml = formatted;
+      contentEl.innerHTML = formatted;
+      const mins = Math.max(1, Math.round(String(snap.body || '').split(/\s+/).length / 165));
+      if (rReadTime) rReadTime.textContent = `⏱ ~${toBnNum(mins)} মিনিট পাঠ`;
+      return true;
+    };
+
+    if (!/^[0-9a-f]{14}$/i.test(String(key || '')) && renderOfflineBookmarkSnap()) {
+      return;
+    }
+
     try {
       let doc = null;
       if (backendAvailable === true) {
@@ -1932,6 +2661,7 @@
       const mins = Math.max(1, Math.round(wordCount / 185));
       if (rReadTime) rReadTime.textContent = `⏱ ~${toBnNum(mins)} মিনিট পাঠ`;
     } catch (_) {
+      if (renderOfflineBookmarkSnap()) return;
       titleEl.textContent = 'লেখাটি লোড করা যায়নি';
       contentEl.innerHTML = `<p>সরাসরি পড়তে <a href="https://ebrahim-ead.github.io/DAWAH-X/read.html?k=${encodeURIComponent(key)}" target="_blank">DAWAH X সাইটে যান ↗</a></p>`;
     }
@@ -2011,40 +2741,435 @@
     readerProgressEl.style.width = pct + '%';
   });
 
-  // Voice Speech-to-Text (bn-BD)
+  // ===== Dual-Engine Voice Speech-to-Text (Browser SpeechRecognition + Cloudflare Workers AI Whisper) =====
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (SpeechRec && voiceBtn) {
-    const recognition = new SpeechRec();
-    recognition.lang = 'bn-BD';
-    recognition.interimResults = false;
-    let listening = false;
+  const canMediaRecord = Boolean(
+    navigator.mediaDevices &&
+      typeof navigator.mediaDevices.getUserMedia === 'function' &&
+      typeof window.MediaRecorder !== 'undefined'
+  );
 
-    voiceBtn.addEventListener('click', () => {
-      if (listening) {
-        recognition.stop();
+  if (voiceBtn && (SpeechRec || canMediaRecord)) {
+    const DEFAULT_PLACEHOLDER =
+      questionInput?.getAttribute('placeholder') || 'আপনার ইসলামিক প্রশ্ন বা বার্তা লিখুন...';
+    let voiceState = 'idle'; // 'idle' | 'recording_web' | 'recording_whisper' | 'transcribing'
+    let preferCloudStt = !SpeechRec;
+    let activeRecInstance = null;
+    let activeMediaRecorder = null;
+    let activeMediaStream = null;
+    let activeAudioCtx = null;
+    let silenceRafId = 0;
+    let maxRecordTimer = null;
+
+    function setVoiceUiState(state) {
+      voiceState = state;
+      voiceBtn.classList.toggle('recording', state === 'recording_web' || state === 'recording_whisper');
+      voiceBtn.classList.toggle('transcribing', state === 'transcribing');
+      askForm?.classList.toggle('voice-listening', state === 'recording_web' || state === 'recording_whisper');
+
+      if (state === 'recording_web' || state === 'recording_whisper') {
+        voiceBtn.textContent = '⏹';
+        voiceBtn.title = 'বলা শেষ হলে থামাতে চাপুন';
+        if (questionInput) {
+          questionInput.setAttribute('placeholder', '🎙 শুনছি... বাংলায় আপনার প্রশ্ন বলুন (থামাতে ⏹ চাপুন)');
+        }
+      } else if (state === 'transcribing') {
+        voiceBtn.textContent = '⏳';
+        voiceBtn.title = 'কণ্ঠ থেকে বাংলায় লেখা হচ্ছে...';
+        if (questionInput) {
+          questionInput.setAttribute('placeholder', '⏳ কণ্ঠ থেকে বাংলায় রূপান্তর হচ্ছে...');
+        }
+      } else {
+        voiceBtn.textContent = '🎙';
+        voiceBtn.title = 'কণ্ঠে বলুন (বাংলা)';
+        if (questionInput) {
+          questionInput.setAttribute('placeholder', DEFAULT_PLACEHOLDER);
+        }
+      }
+    }
+
+    function commitVoiceTranscript(baseText, newText) {
+      const cleaned = repairSpacedBengaliMarks(String(newText || '')).replace(/\s+/g, ' ').trim();
+      if (!cleaned || !questionInput) return false;
+      questionInput.value = baseText ? `${baseText} ${cleaned}`.trim() : cleaned;
+      questionInput.dispatchEvent(new Event('input'));
+      questionInput.focus();
+      return true;
+    }
+
+    function cleanupWhisperMedia() {
+      if (silenceRafId) {
+        cancelAnimationFrame(silenceRafId);
+        silenceRafId = 0;
+      }
+      if (maxRecordTimer) {
+        clearTimeout(maxRecordTimer);
+        maxRecordTimer = null;
+      }
+      if (activeAudioCtx) {
+        try {
+          activeAudioCtx.close();
+        } catch (_) {}
+        activeAudioCtx = null;
+      }
+      if (activeMediaStream) {
+        try {
+          activeMediaStream.getTracks().forEach((t) => t.stop());
+        } catch (_) {}
+        activeMediaStream = null;
+      }
+      activeMediaRecorder = null;
+    }
+
+    function blobToDataUrl(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('read_failed'));
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function sendAudioToWhisperStt(blob, mimeType, baseText) {
+      setVoiceUiState('transcribing');
+      try {
+        const dataUrl = await blobToDataUrl(blob);
+        const bases = getVoiceApiBases();
+        let lastError = null;
+
+        for (const base of bases) {
+          const sttUrl = base ? `${base}/api/stt` : 'api/stt';
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(() => ctrl.abort(), 18000) : null;
+          try {
+            const res = await fetch(sttUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audio: dataUrl,
+                mimeType: mimeType || blob.type || 'audio/webm',
+                language: 'bn',
+              }),
+              signal: ctrl ? ctrl.signal : undefined,
+            });
+            if (timer) clearTimeout(timer);
+            if (!res.ok) continue;
+            const ctype = (res.headers.get('content-type') || '').toLowerCase();
+            if (!ctype.includes('application/json')) continue;
+            const data = await res.json();
+            if (data && data.ok) {
+              setVoiceUiState('idle');
+              if (data.text && commitVoiceTranscript(baseText, data.text)) {
+                const spokenFinal = (questionInput?.value || '').trim();
+                if (!baseText && spokenFinal.length >= 2 && !isAsking) {
+                  showToast('🎙 প্রশ্ন পাঠানো হচ্ছে ও উত্তর পড়ে শোনানো হবে...');
+                  questionInput.value = '';
+                  questionInput.style.height = 'auto';
+                  submitQuestion(spokenFinal, { fromVoice: true });
+                } else {
+                  showToast('✓ কণ্ঠ থেকে বাংলায় লেখা হয়েছে');
+                }
+              } else {
+                showToast('কোনো কথা শোনা যায়নি — মাইক্রোফোনের কাছে স্পষ্টভাবে বলুন');
+              }
+              return;
+            }
+          } catch (err) {
+            if (timer) clearTimeout(timer);
+            lastError = err;
+          }
+        }
+
+        setVoiceUiState('idle');
+        showToast(
+          lastError
+            ? 'কণ্ঠ রূপান্তর সার্ভারে সংযোগ করা যায়নি — ইন্টারনেট চেক করুন'
+            : 'কণ্ঠ থেকে লেখা তৈরি করা যায়নি — আবার চেষ্টা করুন'
+        );
+      } catch (_) {
+        setVoiceUiState('idle');
+        showToast('কণ্ঠ রেকর্ডিং প্রক্রিয়া করা যায়নি');
+      }
+    }
+
+    async function startCloudWhisperRecording() {
+      if (!canMediaRecord) {
+        setVoiceUiState('idle');
+        showToast('দুঃখিত, এই ব্রাউজারে মাইক্রোফোন রেকর্ডিং সাপোর্ট নেই');
         return;
       }
-      listening = true;
-      voiceBtn.classList.add('recording');
-      recognition.start();
-    });
 
-    recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || '';
-      if (transcript) {
-        questionInput.value = (questionInput.value + ' ' + transcript).trim();
-        questionInput.dispatchEvent(new Event('input'));
-        questionInput.focus();
+      const baseText = (questionInput?.value || '').trim();
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      } catch (err) {
+        setVoiceUiState('idle');
+        const name = String(err?.name || '');
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+          showToast('⚠ ব্রাউজারের অ্যাড্রেস বার থেকে মাইক্রোফোন (Microphone) অনুমতি দিন');
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          showToast('⚠ আপনার ডিভাইসে কোনো মাইক্রোফোন পাওয়া যায়নি');
+        } else {
+          showToast('⚠ মাইক্রোফোন চালু করা যায়নি — অনুমতি চেক করুন');
+        }
+        return;
       }
-    };
-    recognition.onend = () => {
-      listening = false;
-      voiceBtn.classList.remove('recording');
-    };
-    recognition.onerror = () => {
-      listening = false;
-      voiceBtn.classList.remove('recording');
-    };
+
+      activeMediaStream = stream;
+      const mimeCandidates = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/ogg;codecs=opus',
+        'audio/mp4',
+      ];
+      let chosenMime = '';
+      if (typeof MediaRecorder.isTypeSupported === 'function') {
+        chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+      }
+
+      const chunks = [];
+      let recorder;
+      try {
+        recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+      } catch (_) {
+        recorder = new MediaRecorder(stream);
+      }
+      activeMediaRecorder = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      recorder.onstop = () => {
+        const finalMime = recorder.mimeType || chosenMime || 'audio/webm';
+        cleanupWhisperMedia();
+        const blob = new Blob(chunks, { type: finalMime });
+        if (!blob || blob.size < 350) {
+          setVoiceUiState('idle');
+          showToast('কোনো কথা রেকর্ড হয়নি — একটু স্পষ্টভাবে বলুন');
+          return;
+        }
+        sendAudioToWhisperStt(blob, finalMime, baseText);
+      };
+
+      recorder.onerror = () => {
+        cleanupWhisperMedia();
+        setVoiceUiState('idle');
+        showToast('রেকর্ডিং চলাকালে ত্রুটি হয়েছে');
+      };
+
+      setVoiceUiState('recording_whisper');
+      showToast('🎙 শুনছি... বলা শেষে ⏹ চাপুন');
+      recorder.start(250);
+
+      // Automatic post-speech silence stop (1.85s quiet after speech detected) + 25s max cap
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          const actx = new AudioCtx();
+          activeAudioCtx = actx;
+          const src = actx.createMediaStreamSource(stream);
+          const analyser = actx.createAnalyser();
+          analyser.fftSize = 512;
+          src.connect(analyser);
+          const buf = new Uint8Array(analyser.fftSize);
+          let heardSpeech = false;
+          let speechStartAt = 0;
+          let quietSince = 0;
+          const startedAt = performance.now();
+
+          const monitorSilence = () => {
+            if (voiceState !== 'recording_whisper' || !activeMediaRecorder) return;
+            analyser.getByteTimeDomainData(buf);
+            let sumSq = 0;
+            for (let i = 0; i < buf.length; i++) {
+              const v = (buf[i] - 128) / 128;
+              sumSq += v * v;
+            }
+            const rms = Math.sqrt(sumSq / buf.length);
+            const now = performance.now();
+
+            if (rms > 0.028) {
+              if (!heardSpeech) {
+                heardSpeech = true;
+                speechStartAt = now;
+              }
+              quietSince = 0;
+            } else if (heardSpeech && now - speechStartAt > 750) {
+              if (!quietSince) quietSince = now;
+              else if (now - quietSince > 1850 && now - startedAt > 1600) {
+                if (activeMediaRecorder && activeMediaRecorder.state === 'recording') {
+                  activeMediaRecorder.stop();
+                }
+                return;
+              }
+            }
+            silenceRafId = requestAnimationFrame(monitorSilence);
+          };
+          silenceRafId = requestAnimationFrame(monitorSilence);
+        }
+      } catch (_) {}
+
+      maxRecordTimer = setTimeout(() => {
+        if (activeMediaRecorder && activeMediaRecorder.state === 'recording') {
+          activeMediaRecorder.stop();
+        }
+      }, 25000);
+    }
+
+    function startBrowserSpeechRecognition() {
+      const baseText = (questionInput?.value || '').trim();
+      const recognition = new SpeechRec();
+      activeRecInstance = recognition;
+      recognition.lang = 'bn-BD';
+      recognition.continuous = false;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+
+      let gotAnyTranscript = false;
+      let switchedToWhisper = false;
+
+      recognition.onstart = () => {
+        setVoiceUiState('recording_web');
+        showToast('🎙 শুনছি... বাংলায় বলুন');
+      };
+
+      recognition.onresult = (event) => {
+        let finalPart = '';
+        let interimPart = '';
+        for (let i = 0; i < event.results.length; i++) {
+          const piece = event.results[i]?.[0]?.transcript || '';
+          if (event.results[i].isFinal) {
+            finalPart += piece + ' ';
+          } else {
+            interimPart += piece;
+          }
+        }
+        const combined = repairSpacedBengaliMarks(`${finalPart} ${interimPart}`).replace(/\s+/g, ' ').trim();
+        if (combined && questionInput) {
+          gotAnyTranscript = true;
+          questionInput.value = baseText ? `${baseText} ${combined}`.trim() : combined;
+          questionInput.dispatchEvent(new Event('input'));
+          questionInput.focus();
+        }
+      };
+
+      recognition.onerror = (event) => {
+        const code = String(event?.error || '');
+        activeRecInstance = null;
+
+        // Brave / Chromium without Google Speech API / Firefox forks / blocked speech service -> seamlessly switch to Cloudflare Whisper!
+        if (
+          canMediaRecord &&
+          (code === 'network' || code === 'service-not-allowed' || code === 'language-not-supported')
+        ) {
+          preferCloudStt = true;
+          switchedToWhisper = true;
+          try {
+            recognition.abort();
+          } catch (_) {}
+          startCloudWhisperRecording();
+          return;
+        }
+
+        setVoiceUiState('idle');
+        if (code === 'not-allowed' || code === 'permission-denied') {
+          showToast('⚠ ব্রাউজারের অ্যাড্রেস বার থেকে মাইক্রোফোন (Microphone) অনুমতি দিন');
+        } else if (code === 'audio-capture') {
+          showToast('⚠ আপনার ডিভাইসে কোনো মাইক্রোফোন পাওয়া যায়নি');
+        } else if (code === 'no-speech') {
+          showToast('কোনো কথা শোনা যায়নি — মাইক্রোফোনের কাছে আবার বলুন');
+        } else if (code && code !== 'aborted') {
+          if (canMediaRecord) {
+            preferCloudStt = true;
+            switchedToWhisper = true;
+            startCloudWhisperRecording();
+          } else {
+            showToast('কণ্ঠ শনাক্ত করা যায়নি — আবার চেষ্টা করুন');
+          }
+        }
+      };
+
+      recognition.onend = () => {
+        if (switchedToWhisper) return;
+        activeRecInstance = null;
+        if (voiceState === 'recording_web') {
+          setVoiceUiState('idle');
+          if (gotAnyTranscript) {
+            const spokenFinal = (questionInput?.value || '').trim();
+            if (!baseText && spokenFinal.length >= 2 && !isAsking) {
+              showToast('🎙 প্রশ্ন পাঠানো হচ্ছে ও উত্তর পড়ে শোনানো হবে...');
+              questionInput.value = '';
+              questionInput.style.height = 'auto';
+              submitQuestion(spokenFinal, { fromVoice: true });
+            } else {
+              showToast('✓ কণ্ঠ থেকে বাংলায় লেখা হয়েছে');
+            }
+          }
+        }
+      };
+
+      try {
+        setVoiceUiState('recording_web');
+        recognition.start();
+      } catch (_) {
+        activeRecInstance = null;
+        if (canMediaRecord) {
+          preferCloudStt = true;
+          startCloudWhisperRecording();
+        } else {
+          setVoiceUiState('idle');
+          showToast('মাইক্রোফোন চালু করা যায়নি');
+        }
+      }
+    }
+
+    voiceBtn.addEventListener('click', () => {
+      if (voiceState === 'transcribing') return;
+      stopSpeech();
+      unlockSharedAudioGesture();
+
+      if (voiceState === 'recording_web') {
+        if (activeRecInstance) {
+          try {
+            activeRecInstance.stop();
+          } catch (_) {
+            setVoiceUiState('idle');
+          }
+        } else {
+          setVoiceUiState('idle');
+        }
+        return;
+      }
+
+      if (voiceState === 'recording_whisper') {
+        if (activeMediaRecorder && activeMediaRecorder.state === 'recording') {
+          try {
+            activeMediaRecorder.stop();
+          } catch (_) {
+            cleanupWhisperMedia();
+            setVoiceUiState('idle');
+          }
+        } else {
+          cleanupWhisperMedia();
+          setVoiceUiState('idle');
+        }
+        return;
+      }
+
+      if (!preferCloudStt && SpeechRec) {
+        startBrowserSpeechRecognition();
+      } else {
+        startCloudWhisperRecording();
+      }
+    });
   } else if (voiceBtn) {
     voiceBtn.style.display = 'none';
   }
@@ -2307,10 +3432,48 @@
   setInterval(checkLiveBroadcast, 120000);
 
   const cfReadyPromise = detectCloudflareAI();
-  Promise.all([initCorpusWarmup(), cfReadyPromise]).then(() => {
-    const urlQ = new URLSearchParams(location.search).get('q');
-    if (urlQ && urlQ.trim()) {
-      submitQuestion(urlQ.trim());
+  const startupParams = new URLSearchParams(location.search);
+  const startupFilter = (startupParams.get('f') || '').trim();
+  if (
+    startupFilter &&
+    ['all', 'quran', 'hadith', 'fatwa', 'dawah', 'article', 'at', 'ai', 'ik', 'fm', 'ra', 'iz', 'ia'].includes(
+      startupFilter
+    )
+  ) {
+    activeFilter = startupFilter;
+    const matchBtn = filterList?.querySelector(`[data-filter="${startupFilter}"]`);
+    if (matchBtn) {
+      filterList.querySelectorAll('.filter-btn').forEach((b) => b.classList.remove('active'));
+      matchBtn.classList.add('active');
+    } else if (pubSourceSelect) {
+      filterList?.querySelectorAll('.filter-btn').forEach((b) => b.classList.remove('active'));
+      pubSourceSelect.value = startupFilter;
     }
-  });
+  }
+
+  const urlQ = startupParams.get('q');
+  if (urlQ && urlQ.trim()) {
+    // Fast deep-link startup: do NOT block on full corpus index warmup before opening shared question
+    cfReadyPromise.finally(() => {
+      submitQuestion(urlQ.trim());
+    });
+  } else {
+    // v23.0 — Slow Mobile Network Optimization: lazy-load index shards during browser idle time
+    const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    const isSlowOrSaveData = Boolean(conn && (conn.saveData || /(?:^|slow-)2g/i.test(String(conn.effectiveType || ''))));
+    let warmedUp = false;
+    const triggerLazyWarmup = () => {
+      if (warmedUp) return;
+      warmedUp = true;
+      initCorpusWarmup();
+    };
+    questionInput?.addEventListener('focus', triggerLazyWarmup, { once: true });
+    if (!isSlowOrSaveData) {
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(() => triggerLazyWarmup(), { timeout: 1400 });
+      } else {
+        setTimeout(triggerLazyWarmup, 650);
+      }
+    }
+  }
 })();
