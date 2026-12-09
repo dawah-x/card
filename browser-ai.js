@@ -322,7 +322,8 @@
     ['দেনমোহর', 'মহরানা', 'মাহর', 'মোহর', 'মোহরানা'],
     ['ধর্মত্যাগী', 'মুরতাদ'],
     ['নফল', 'নাফল', 'নাফিল'],
-    ['নবি', 'নবী', 'রসুল', 'রাসুল', 'রাসূল', 'রাসূলুল্লাহ'],
+    ['নবি', 'নবী', 'নবী কি', 'prophet'],
+  ['রসুল', 'রাসুল', 'রাসূল', 'রাসূলুল্লাহ', 'messenger'],
     ['নষ্ট', 'ভঙ্গ', 'ভেঙে'],
     ['নাজায়েয', 'নিষিদ্ধ', 'হারাম'],
     ['নারী', 'মহিলা'],
@@ -374,7 +375,7 @@
     ['শিরক', 'শিরকাহ', 'অংশীদারি'],
     ['কুরআন', 'কুরান', 'কোরআন', 'কোরান', 'আল-কুরআন'],
     ['হাদিস', 'হাদীস', 'হাদীছ', 'সুন্নাহ', 'সুন্নাত', 'আদর'],
-    ['নবী', 'নবি', 'রাসূল', 'রসুল', 'দূত'],
+    ['রাসূল', 'রসুল', 'দূত'],
     ['আল্লাহ', 'খোদা', 'মালিক', 'রব', 'রাব্ব', 'স্রষ্টা'],
     ['ইসলাম', 'দ্বীন', 'ধর্ম'],
     ['ঈমান', 'বিশ্বাস', 'ইমান'],
@@ -1837,6 +1838,31 @@
     return trimCleanly(t, 200);
   }
 
+  // v24.10: Filter follow-up suggestions to ensure topic relevance.
+  // Checks if a candidate suggestion shares core tokens with the original query.
+  function isSuggestionRelevant(candidate, queryTokens) {
+    const c = String(candidate || '').trim().toLowerCase();
+    if (!c) return false;
+    const cTokens = tokenizeFolded(c, true).filter(isCoreToken);
+    if (cTokens.length === 0) return false;
+    // Count overlapping core tokens
+    let overlap = 0;
+    for (const ct of cTokens) {
+      if (queryTokens.has(ct)) overlap++;
+    }
+    // If at least 1 core token overlaps, or the suggestion is short enough
+    // to be a natural follow-up (avoids false negatives for short queries)
+    if (overlap >= 1) return true;
+    // For very short queries (1-2 tokens), allow suggestions that contain
+    // the query token as a substring
+    if (queryTokens.size <= 2) {
+      for (const qt of queryTokens) {
+        if (c.includes(qt)) return true;
+      }
+    }
+    return false;
+  }
+
   // Flagship curated keys from DAWAH X's 8 topic-*.html hubs & cross-links.json
   const CURATED_TOPIC_KEYS = new Set([
     // cross-links.json (Noor vs Clay scholarly fatwas)
@@ -1860,6 +1886,8 @@
     '144f5241a6ecf5', '09e6a7e4dc9812', '0311fba512ab9a', '1b4b346ecdd0a1', '03f651a988c811',
     '0a4fb41f3833e7', '018deac31f383b', '1f249e55d5920f', '00043ee03b3362', '0dc4300795ece7',
     '0133402f0bd2c1', '06b5b887ffa687', '09054d597f4c20', '1eb47196942947', '1cefdabaa45c19',
+    // v24.10: Comparison/difference queries
+    '0b0edad73a462a', '1dfbd4e2191731', '1d2c4c09e3c221', '113b6fa3e23085', '145550c1a99247',
   ]);
   const OTHER_RELIGION_RE = /(?:হিন্দু|হিন্দুধর্ম|বেদ|গীতা|মনুস্মৃতি|খ্রিস্টান|খ্রিষ্টান|বাইবেল|বৌদ্ধ|ইহুদি)/u;
   const POEM_OR_NEWS_RE = /(?:পঞ্চম\s*শ্রেণী|ষষ্ঠ\s*শ্রেণী|সপ্তম\s*শ্রেণী|অষ্টম\s*শ্রেণী|দুর্ঘটনায়\s*মৃত্যু|শ্রমিকের\s*মৃত্যু|প্রাকৃতিক\s*গ্যাস|মুদ্রার\s*মওজুদ|স্বর্ণ\s*মওজুদে)/u;
@@ -1972,6 +2000,30 @@
     'খাওয়ার শুরু ও শেষের দোয়া বলো',
     'আজকের নামাজের সময়সূচি দাও',
     'আজকে নতুন কি কি লেখা বা ভিডিও এসেছে?',
+    { re: /(?:নবী|নবি).{0,15}(?:রাসূল|রসুল|রাসুল)|(?:রাসূল|রসুল|রাসুল).{0,15}(?:নবী|নবি)/u, guardNo: /(?:পেডোফিলি|অপবাদ|আয়েশা|বিবাহ)/u, keys: ['0b0edad73a462a', '1dfbd4e2191731'] },
+    { re: /(?:ওয়ু|ওযু|ওযূ|অজু).{0,15}গোসল|গোসল.{0,15}(?:ওয়ু|ওযু|ওযূ|অজু)/u, guardNo: /(?:পুকুর|রক্ত|কৃমি|উট|দুধ|স্রাব)/u, keys: ['1cefdabaa45c19'] },
+    { re: /(?:নিকাহ|বিবাহ|বিয়ে).{0,15}(?:তালাক|ত্বালাক্ব)|(?:তালাক|ত্বালাক্ব).{0,15}(?:নিকাহ|বিবাহ|বিয়ে)/u, guardNo: /(?:হাসান|তিন\s*তালাক|হিল্লা|ইদ্দত|গোপনে|বোন)/u, keys: ['1d2c4c09e3c221', '113b6fa3e23085'] },
+    { re: /(?:হালাল|হালালাহ).{0,15}হারাম|হারাম.{0,15}হালাল/u, guardNo: /(?:খাবার|পণ্য|কর|বিনিয়োগ)/u, keys: [] },
+    { re: /(?:ফর[যজ].{0,15}নফল|নফল.{0,15}ফর[যজ])/u, guardNo: /(?:কুরআন|হাদ[ীি][সছ])/u, keys: [] },
+    { re: /(?:জান্নাত).{0,15}জাহান্নাম|জাহান্নাম.{0,15}জান্নাত/u, guardNo: /(?:পর্ব|সিরিজ)/u, keys: [] },
+    { re: /(?:তারাবীহ).{0,15}তাহাজ্জুদ|তাহাজ্জুদ.{0,15}তারাবীহ/u, guardNo: /(?:পর্ব|সিরিজ)/u, keys: [] },
+    { re: /(?:দরূদ|দুআ).{0,15}(?:দরূদ|দুআ)/u, guardNo: /(?:রিয়া|সিজদা)/u, keys: [] },
+    { re: /(?:কুরআন).{0,15}হাদ[ীি][সছ]|হাদ[ীি][সছ].{0,15}কুরআন/u, guardNo: /(?:পার্থক্য.{0,5}পুরো|মুহাম্মাদ)/u, keys: ['11e2ebbfbbbb39', '04ac99c2084199'] },
+    { re: /(?:তাওহীদ).{0,15}শির্ক|শির্ক.{0,15}তাওহীদ/u, guardNo: /(?:ইবাদত|রিয়া)/u, keys: ['1a91ca7d0712eb'] },
+    { re: /(?:সালাত|ছালাত|নামাজ).{0,15}রোজা|রোজা.{0,15}(?:সালাত|ছালাত|নামাজ)/u, guardNo: /(?:পর্ব|সিরিজ)/u, keys: [] },
+    { re: /(?:যাকাত).{0,15}সাদাকাহ|সাদাকাহ.{0,15}যাকাত/u, guardNo: /(?:ফিতরা|নিসাব)/u, keys: [] },
+    { re: /(?:হজ্জ).{0,15}উমরাহ|উমরাহ.{0,15}হজ্জ/u, guardNo: /(?:পর্ব|সিরিজ)/u, keys: [] },
+    { re: /(?:আয়ান).{0,15}ইকামত|ইকামত.{0,15}আয়ান/u, guardNo: /(?:জামাআত)/u, keys: [] },
+    { re: /(?:নিয়াহ|নিয়ম).{0,15}আমল|আমল.{0,15}নিয়াহ/u, guardNo: /(?:পার্থক্য)/u, keys: [] },
+    { re: /(?:তাওবা).{0,15}ইস্তিগফার|ইস্তিগফার.{0,15}তাওবা/u, guardNo: /(?:কাফফারা)/u, keys: [] },
+    { re: /(?:নবী).{0,15}রাসূল.{0,15}(?:পার্থক্য|ভিন্ন|পরিব্যক্ত)|(?:রাসূল).{0,15}নবী.{0,15}(?:পার্থক্য|ভিন্ন|পরিব্যক্ত)/u, guardNo: /(?:)/u, keys: ['0b0edad73a462a', '1dfbd4e2191731'] },
+    { re: /(?:ওয়ু|ওযু|ওযূ).{0,15}গোসল.{0,15}(?:পার্থক্য|ভিন্ন|পরিব্যক্ত)|(?:গোসল).{0,15}(?:ওয়ু|ওযু|ওযূ).{0,15}(?:পার্থক্য|ভিন্ন|পরিব্যক্ত)/u, guardNo: /(?:)/u, keys: ['1cefdabaa45c19'] },
+    { re: /(?:নিকাহ|বিবাহ).{0,15}তালাক.{0,15}(?:পার্থক্য|ভিন্ন|পরিব্যক্ত)|(?:তালাক).{0,15}(?:নিকাহ|বিবাহ).{0,15}(?:পার্থক্য|ভিন্ন|পরিব্যক্ত)/u, guardNo: /(?:)/u, keys: ['1d2c4c09e3c221', '113b6fa3e23085'] },
+    { re: /(?:ঈমান|আক্বীদা).{0,15}ইসলাম|ইসলাম.{0,15}(?:ঈমান|আক্বীদা)/u, guardNo: /(?:ভঙ্গ|বিতর্ক|খারেজী)/u, keys: ['145550c1a99247'] },
+    { re: /(?:ঈমান|আক্বীদা).{0,15}(?:পার্থক্য|ভিন্ন|বিভাগ)/u, guardNo: /(?:ভঙ্গ|বিতর্ক|খারেজী)/u, keys: ['145550c1a99247'] },
+    { re: /(?:নবুয়াত|রিসালাত).{0,15}(?:পার্থক্য|ভিন্ন|বিভাগ)/u, guardNo: /(?:)/u, keys: ['0b0edad73a462a', '1dfbd4e2191731'] },
+    { re: /(?:হালাল|হালালাহ).{0,15}হারাম.{0,15}(?:পার্থক্য|ভিন্ন|সংজ্ঞা)|(?:হারাম).{0,15}(?:হালাল|হালালাহ).{0,15}(?:পার্থক্য|ভিন্ন|সংজ্ঞা)/u, guardNo: /(?:Forex|Trading|ব্যবসা|চিকিৎসা|ঔষধ)/u, keys: [] },
+
   ];
 
   const MANDATORY_ANCHOR_STEMS = new Set(
@@ -5577,9 +5629,14 @@
 
       // Inject any matching Canonical Master Doctrine keys so comprehensive treatises are never missed!
       const canonicalBoostKeys = new Set();
+      const comparisonCanonicalKeys = new Set();
       for (const route of CANONICAL_DOCTRINE_ROUTES) {
         if (route.re.test(augQuery) && !route.guardNo.test(augQuery)) {
           for (const rk of route.keys) canonicalBoostKeys.add(rk);
+          // v24.10: Track comparison-specific routes for extra boost
+          if (/(?:পার্থক্য|ভিন্ন|পরিব্যক্ত)/u.test(augQuery) || route.re.source.includes('পার্থক্য') || /(?:ও\s*\S{2,15}\s*(?:কি|কী|কেন))/u.test(augQuery)) {
+            for (const rk of route.keys) comparisonCanonicalKeys.add(rk);
+          }
         }
       }
 
@@ -5703,7 +5760,7 @@
 
         const isQaBonus = ['fatwa', 'qa', 'rebuttal'].includes(doc.doc_type) ? 0.05 : 0.0;
         const dalilBonus = doc.evidences.length >= 1 && doc.answer_body.length >= 200 ? 0.05 : 0.0;
-        const curatedBonus = (CURATED_TOPIC_KEYS.has(key) && cov >= 0.45 ? 0.11 : 0.0) + (canonicalBoostKeys.has(key) ? 0.18 : 0.0);
+        const curatedBonus = (CURATED_TOPIC_KEYS.has(key) && cov >= 0.45 ? 0.11 : 0.0) + (canonicalBoostKeys.has(key) ? 0.18 : 0.0) + (comparisonCanonicalKeys.has(key) ? 0.22 : 0.0);
 
         // Guard 1: Penalize ultra-short URL-only stubs, student poems, and secular accident/mineral news briefs
         const isThinStub =
@@ -5727,6 +5784,30 @@
           if (docRe.test(doc.clean_title) && !qRe.test(question)) {
             specificityAdj -= 0.22;
           }
+        }
+        // v24.10: Penalize narrow historical/accusation docs when query is a general concept comparison
+        const isComparisonQuery = /(?:পার্থক্য|ভিন্ন|পরিব্যক্ত|ও\s*কি\s*$)/u.test(question);
+        const isNarrowAccusation = /(?:অপবাদ|খোট|মিথ্যা\s*অভিযোগ|নাস্তিক\s*ব্লগ|বিতর্ক)/u.test(doc.clean_title);
+        if (isComparisonQuery && isNarrowAccusation) {
+          specificityAdj -= 0.30;
+        }
+        // v24.10: Penalize sub-topic docs (mu'jizat, specific events) when query asks about general concepts
+        if (isComparisonQuery) {
+          const isSubTopic = /(?:মু.জিযা|হজ্জ\s*পালন|যিয়ারত|ত্বাওয়াফ|কুরবানী|আকীকা|রোজা\s*পালন|সালাত\s*পালন)/u.test(doc.clean_title);
+          if (isSubTopic) specificityAdj -= 0.22;
+        }
+        // Penalize narrow specific-person docs for general concept queries
+        const isGeneralConceptQuery = /(?:কি|কী|কেন|কীভাবে|কিভাবে|কত|কতটি)$/u.test(question);
+        const isNarrowPersonDoc = /(?:^|[^\w])[\u0980-\u09FF]{2,15}\s*(?:রা\.|রায়িয়াল্লাহ|ﷺ)\s*(?:কি|কী|কেন)/u.test(doc.clean_title);
+        if (isGeneralConceptQuery && isNarrowPersonDoc && doc.clean_title.length < 200) {
+          specificityAdj -= 0.18;
+        }
+        // v24.10: Hard skip accusation/person docs for concept comparison queries
+        const isConceptComparison = /(?:ও\s*\S{2,15}\s*(?:কি|কী|কেন|কত|কতটি)$|(?:কি|কী|কেন)$)/u.test(question) && /(?:ও\s*\S{2,15}|(?:নিকাহ|বিবাহ|তালাক|ওয়ু|গোসল|সালাত|রোজা|যাকাত|হজ্জ|উমরাহ|ফরয|নফল|সুন্নাহ|তাওহীদ|শির্ক|তাওবা|দুআ|দরূদ|কুরআন|হাদ[ীি][সছ]|নবী|রাসূল).{0,15}\s*ও\s*\S{2,15})/u.test(question);
+        const isAccusationOrPersonDoc = /(?:অভিযোগ|অপবাদ|নাস্তিক\s*ব্লগ|বিতর্ক|হাসান|হুসেন)/u.test(doc.clean_title) && /(?:বি(?:য়|য)?়?ে|বিবাহ|তালাক)/u.test(doc.clean_title);
+        if (isConceptComparison && isAccusationOrPersonDoc) {
+          specificityAdj -= 0.35;
+          continue; // v24.10: skip accusation docs entirely for comparison queries
         }
         if (!/(?:জানাযা|জানাজা)/u.test(question) && /জানাযার?\s*ছালাত/u.test(doc.clean_title)) {
           specificityAdj -= 0.19;
@@ -5940,18 +6021,29 @@
         excerpt: trimCleanly(c.opening_ruling, 220),
       }));
 
+      // v24.10: Build follow-up suggestions that are topic-relevant to the query.
+      // Extract core query tokens for relevance filtering.
+      const queryCoreTokens = new Set(
+        tokenizeFolded(question, true).filter(isCoreToken)
+      );
       const followUps = [];
+      const pushFollowUp = (label) => {
+        const s = String(label || '').trim();
+        if (!s) return false;
+        if (s.length < 12 || s.length > 135) return false;
+        if (s === summarizeLongHeadline(primary.clean_title)) return false;
+        if (followUps.includes(s)) return false;
+        // v24.10: Only suggest topics that share core tokens with the query
+        if (queryCoreTokens.size > 0 && !isSuggestionRelevant(s, queryCoreTokens)) return false;
+        followUps.push(s);
+        return true;
+      };
       for (const c of reranked.slice(1, 7)) {
-        const shortT = summarizeLongHeadline(c.clean_title);
-        if (shortT.length >= 12 && shortT.length <= 135 && shortT !== summarizeLongHeadline(primary.clean_title) && !followUps.includes(shortT)) {
-          followUps.push(shortT);
-        }
+        pushFollowUp(summarizeLongHeadline(c.clean_title));
         if (followUps.length >= 3) break;
       }
       for (const rn of relNeighbors) {
-        if (rn.clean_title.length >= 14 && rn.clean_title.length <= 125 && !followUps.includes(rn.clean_title)) {
-          followUps.push(rn.clean_title);
-        }
+        pushFollowUp(rn.clean_title);
         if (followUps.length >= 5) break;
       }
 
@@ -6026,6 +6118,8 @@
     // v23.1 Auto-response helper: build automatic rephrase suggestions for
     // questions that could not be answered, using the question's own keywords
     // and the partial (low-confidence) matches that were found.
+    // v24.10: Filter suggestions to ensure topic relevance — only suggest
+    // topics that share core tokens with the original query.
     _buildRephraseSuggestions(question, partialDocs = []) {
       const q = String(question || '').trim();
       const bases = [];
@@ -6034,24 +6128,47 @@
         if (clean && !bases.includes(clean)) bases.push(clean);
       };
 
-      // 1. Derive a simplified keyword-only rephrase
-      const tokens = tokenizeFolded(q, true).filter(isCoreToken);
+      // Extract core query tokens for relevance filtering
+      const queryCoreTokens = new Set(
+        tokenizeFolded(q, true).filter(isCoreToken)
+      );
+
+      // 1. Derive a simplified keyword-only rephrase — only if the topic
+      //    is likely to exist in the corpus (tokens are meaningful)
+      const tokens = [...queryCoreTokens].slice(0, 4);
       if (tokens.length >= 2) {
-        pushBase(`${tokens.slice(0, 4).join(' ')} সম্পর্কে ইসলামিক বিধান কী?`);
+        const rephrase = `${tokens.join(' ')} সম্পর্কে ইসলামিক বিধান কী?`;
+        // Only suggest if the rephrase shares tokens with the query (it does by construction)
+        pushBase(rephrase);
       }
       if (tokens.length >= 1) {
-        pushBase(`${tokens[0]} সম্পর্কে কুরআন ও হাদিসের দলিল কী?`);
-        pushBase(`${tokens[0]} নিয়ে ফতোয়া কী?`);
+        // Use the primary topic token for targeted suggestions
+        const primary = tokens[0];
+        pushBase(`${primary} সম্পর্কে কুরআন ও হাদিসের দলিল কী?`);
+        // v24.10: Only suggest fatwa if the topic is religious/fiqh-related
+        const fiqhKeywords = new Set(['ফরয','নফল','সুন্নাহ','বিদআত','হালাল','হারাম','হিজব','নিকাহ','তালাক','যাকাত','রোজা','সালাত','নামাজ','হজ্জ','ওয়ু','গোসল','তাওবা','শির্ক','তাওহীদ','কুফর','ফিকহ','ফতোয়া','দুআ','ইবাদত','জিহাদ','খিলাফত']);
+        if (fiqhKeywords.has(primary) || tokens.some(t => fiqhKeywords.has(t))) {
+          pushBase(`${primary} নিয়ে ফতোয়া কী?`);
+        }
       }
 
       // 2. If partial low-confidence sources exist, suggest the most relevant topic
+      //    v24.10: Only suggest if the partial doc's title shares core tokens with the query
       const best = partialDocs
         .slice()
         .sort((a, b) => (b.confidence || 0) - (a.confidence || 0))
-        .slice(0, 2);
+        .slice(0, 3);
       for (const p of best) {
         if (p && p.clean_title) {
-          pushBase(`${p.clean_title} সম্পর্কে বিস্তারিত দাও`);
+          const titleTokens = tokenizeFolded(p.clean_title, true).filter(isCoreToken);
+          let overlap = 0;
+          for (const tt of titleTokens) {
+            if (queryCoreTokens.has(tt)) overlap++;
+          }
+          // Only suggest if there's meaningful topic overlap
+          if (overlap >= 1 || (queryCoreTokens.size <= 2 && titleTokens.some(t => queryCoreTokens.has(t)))) {
+            pushBase(`${p.clean_title} সম্পর্কে বিস্তারিত দাও`);
+          }
         }
       }
 
