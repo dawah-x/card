@@ -620,7 +620,7 @@
   const BANGLISH_AND_EN_MAP = {
     // Worship & Salah
     namaz: 'নামাজ', namaj: 'নামাজ', salat: 'নামাজ', salah: 'নামাজ',
-    prayer: 'নামাজ', pray: 'নামাজ', wudu: 'ওয়ু অজু', oju: 'ওজু ওযু',
+    prayer: 'নামাজ', pray: 'নামাজ', wudu: 'ওয়ু অজু', wuzu: 'ওয়ু অজু', wuzoo: 'ওয়ু অজু', oju: 'ওজু ওযু',
     ozu: 'ওযু ওজু', ablution: 'ওযু পবিত্রতা', gosol: 'গোসল ফরয', gusul: 'গোসল ফরয',
     ghusl: 'গোসল ফরয', bath: 'গোসল', tayammum: 'তায়াম্মুম',
     fajr: 'ফজর সালাত', fazar: 'ফজর সালাত', fojor: 'ফজর সালাত',
@@ -1330,6 +1330,20 @@
       'what', 'why', 'how', 'when', 'where', 'who', 'which', 'is', 'are', 'do', 'does', 'can',
       'in', 'on', 'of', 'to', 'for', 'with', 'about', 'the', 'and', 'or', 'islam', 'islamic', 'muslim',
       'assalamu', 'alaikum', 'hujur', 'sheikh', 'hello', 'hi', 'hey', 'please',
+      'rakhna', 'rakhne', 'rakhte', 'rakhte hain', 'rakhta', 'rakhti', 'rakhiye',
+      'kitna', 'kitni', 'kitne', 'kitne hain', 'kitna hai',
+      'niyam', 'niyama', 'niyamat',
+      'karo', 'karna', 'karti', 'karta', 'karte', 'karne', 'kariye',
+      'kab', 'kabhi', 'kabhi kabhi',
+      'hota', 'hoti', 'hote', 'hota hai', 'hoti hai',
+      'hai', 'hain', 'hein', 'he', 'hiye',
+      'ka', 'ki', 'ke', 'kai', 'kya', 'ki',
+      'sahi', 'saccha', 'sach', 'sahih',
+      'tareeqa', 'tareeq', 'tarika', 'tarqa',
+      'nikalna', 'nikalta', 'nikalte', 'nikal',
+      'dekhna', 'dekhte', 'dekha', 'dekh',
+      'batao', 'batao', 'bataye',
+      'bata', 'batana', 'batate',
     ].map(foldBn)
   );
 
