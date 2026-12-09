@@ -5828,6 +5828,15 @@
           specificityAdj -= 0.50;
           continue; // skip FGM doc entirely for fiqh queries
         }
+        // v24.10: Penalize clothing/new-clothing docs for গায়রি মুঅক্কাদাহ queries
+        // The clothing doc false-matches 'গায়রি মুঅক্কাদাহ' — no dedicated doc exists
+        // in the corpus, so the clothing doc is the top false-positive
+        const isGhairiMuakkadahQuery = /(?:গায়রি|গাইরি|ঘাইরি|ঘায়রি).{0,10}(?:মুঅক্কাদাহ|মুআক্কাদাহ|সুন্নাহ|সুন্নাত)|(?:অপ্রমাণিত\s*সুন্নাহ)/u.test(question);
+        const isClothingDoc = /(?:কাপড়|পরিধান|বস্ত্র|ধুলিকে\s*পরি|নতুন\s*বা\s*পুরাতন)/u.test(doc.clean_title);
+        if (isGhairiMuakkadahQuery && isClothingDoc) {
+          specificityAdj -= 0.50;
+          continue;
+        }
         // v24.10: Penalize accusation/person docs for general রাসূল/নবী concept queries
         const isRasoolNabiQuery = /(?:রাসূল|রাসুল|নবী|নাবী|rasul|rasulullah|prophet)/iu.test(question);
         const isAccusationDoc = /(?:অপবাদ|অভিযোগ|বিতর্ক)/u.test(doc.clean_title);
