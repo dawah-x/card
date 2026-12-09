@@ -1850,6 +1850,9 @@
   function isSuggestionRelevant(candidate, queryTokens) {
     const c = String(candidate || '').trim().toLowerCase();
     if (!c) return false;
+    // v24.10: Reject accusation/person docs from suggestions — they're
+    // narrow historical/attacking docs that shouldn't appear as follow-ups
+    if (/(?:অভিযোগ|অপবাদ|মিথ্যা\s*অভিযোগ|নাস্তিক\s*ব্লগ|বিতর্ক)/u.test(c)) return false;
     const cTokens = tokenizeFolded(c, true).filter(isCoreToken);
     if (cTokens.length === 0) return false;
     // Count overlapping core tokens
