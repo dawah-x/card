@@ -2047,7 +2047,7 @@
     { re: /(?:ঈমান|আক্বীদা).{0,15}ইসলাম|ইসলাম.{0,15}(?:ঈমান|আক্বীদা)/u, guardNo: /(?:ভঙ্গ|বিতর্ক|খারেজী)/u, keys: ['145550c1a99247'] },
     { re: /(?:ঈমান|আক্বীদা).{0,15}(?:পার্থক্য|ভিন্ন|বিভাগ)/u, guardNo: /(?:ভঙ্গ|বিতর্ক|খারেজী)/u, keys: ['145550c1a99247'] },
     { re: /(?:নবুয়াত|রিসালাত).{0,15}(?:পার্থক্য|ভিন্ন|বিভাগ)/u, guardNo: /(?:)/u, keys: ['0b0edad73a462a', '1dfbd4e2191731'] },
-    { re: /(?:হালাল|হালালাহ).{0,15}হারাম.{0,15}(?:পার্থক্য|ভিন্ন|সংজ্ঞা)|(?:হারাম).{0,15}(?:হালাল|হালালাহ).{0,15}(?:পার্থক্য|ভিন্ন|সংজ্ঞা)/u, guardNo: /(?:Forex|Trading|ব্যবসা|চিকিৎসা|ঔষধ)/u, keys: [] },
+    { re: /(?:হালাল|হালালাহ).{0,15}হারাম.{0,15}(?:পার্থক্য|ভিন্ন|সংজ্ঞা)|(?:হারাম).{0,15}(?:হালাল|হালালাহ).{0,15}(?:পার্থক্য|ভিন্ন|সংজ্ঞা)/u, guardNo: /(?:Forex|Trading|ব্যবসা|চিকিৎসা|ঔষধ)/u, keys: ['08766c992c4863'] },
 
   ];
 
@@ -5841,6 +5841,32 @@
         if (isFiqhQuery && isFGMDoc) {
           specificityAdj -= 0.50;
           continue; // skip FGM doc entirely for fiqh queries
+        }
+        // v24.10: Guard for halal/haram comparison — penalize taweez/book docs
+        const isHalalHaramComparison = /(?:হালাল|হালালাহ).{0,15}হারাম.{0,15}(?:পার্থক্য|ভিন্ন|সংজ্ঞা)|(?:হারাম).{0,15}(?:হালাল|হালালাহ).{0,15}(?:পার্থক্য|ভিন্ন|সংজ্ঞা)/u.test(question);
+        const isTaweezBookDoc = /(?:তাবিজ|তাবীয|তাবীয়|তামীমা|বইয়ের|পৃষ্ঠা|আক্বীদার মানদন্ডে)/u.test(doc.clean_title);
+        if (isHalalHaramComparison && isTaweezBookDoc) {
+          specificityAdj -= 0.50;
+          continue;
+        }
+        // v24.10: Mandatory title anchor for halal/haram comparison — doc must
+        // mention হালাল or হারাম in title, otherwise it's an off-topic false match
+        if (isHalalHaramComparison) {
+          const fTitle = foldBn(doc.clean_title);
+          // Title must contain BOTH হালাল AND হারাম to be a genuine halal/haram doc
+          if (!(/হালাল/u.test(fTitle) && /হারাম/u.test(fTitle))) {
+            specificityAdj -= 0.45;
+            continue;
+          }
+        }
+        // v24.10: Guard for wudu/ghusl comparison — penalize blood/injury docs
+        // The blood doc "রক্ত কি নাপাক?...পার্থক্য" false-matches because
+        // it contains 'পার্থক্য' and shares wudu/ghusl tokens
+        const isWuduGhuslComparison = /(?:ওয়ু|ওযু|ওযূ|অজু).{0,15}গোসল.{0,15}(?:পার্থক্য|ভিন্ন|পরিব্যক্ত)|(?:গোসল).{0,15}(?:ওয়ু|ওযু|ওযূ|অজু).{0,15}(?:পার্থক্য|ভিন্ন|পরিব্যক্ত)/u.test(question);
+        const isBloodInjuryDoc = /(?:রক্ত|ক্ষত|যখম|ব্যান্ডেজ|প্লাস্টার|হাত কেটে|অঙ্গ কেটে)/u.test(doc.clean_title);
+        if (isWuduGhuslComparison && isBloodInjuryDoc) {
+          specificityAdj -= 0.50;
+          continue;
         }
         // v24.10: Penalize clothing/new-clothing docs for গায়রি মুঅক্কাদাহ queries
         // The clothing doc false-matches 'গায়রি মুঅক্কাদাহ' — no dedicated doc exists
