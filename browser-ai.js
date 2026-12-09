@@ -250,6 +250,7 @@
     ['অহি', 'ওয়াহী', 'ওহি'],
     ['আকিকা', 'আকিকাহ', 'আকীকা'],
     ['আকিদা', 'আকীদা', 'ঈমান', 'বিশ্বাস'],
+  ['ফিকহ', 'ফিকাহ', 'ফিক্বাহ', 'ফিক্বহ', 'fiqh', 'fiqah', 'jurisprudence', 'আন্তঃআমিরাহ'],
   ['দীন', 'দীন কি', 'ধর্ম', 'deen', 'religion'],
     ['আখিরাত', 'কিয়ামত', 'দিন কিয়ামত', 'পরকাল', 'বাসর'],
     ['আজান', 'আযান', 'ঘোষণা'],
@@ -5818,6 +5819,26 @@
         if (isConceptComparison && isAccusationOrPersonDoc) {
           specificityAdj -= 0.35;
           continue; // v24.10: skip accusation docs entirely for comparison queries
+        }
+        // v24.10: Penalize FGM/circumcision English doc when query is about Fiqh (jurisprudence)
+        // The FGM doc false-matches 'ফিকহ' because both contain similar chars
+        const isFiqhQuery = /(?:ফিকহ|ফিকাহ|ফিক্বাহ|fiqh|fiqah)/iu.test(question);
+        const isFGMDoc = /(?:female\s*circumcision|fgm|circumcision)/iu.test(doc.clean_title);
+        if (isFiqhQuery && isFGMDoc) {
+          specificityAdj -= 0.50;
+          continue; // skip FGM doc entirely for fiqh queries
+        }
+        // v24.10: Penalize accusation/person docs for general রাসূল/নবী concept queries
+        const isRasoolNabiQuery = /(?:রাসূল|রাসুল|নবী|নাবী|rasul|rasulullah|prophet)/iu.test(question);
+        const isAccusationDoc = /(?:অপবাদ|অভিযোগ|বিতর্ক)/u.test(doc.clean_title);
+        if (isRasoolNabiQuery && isAccusationDoc) {
+          specificityAdj -= 0.40;
+        }
+        // Penalize specific-person docs (বোরাক এবং নবী...) for general নবী queries
+        const isGeneralNabiQuery = /(?:^|[\s,])(?:নবী|রাসূল)\s*(?:কি|কী|কেন)$/u.test(question);
+        const isPersonEventDoc = /(?:বিবাহ|বিয়ে|বোরাক|পেডো)/u.test(doc.clean_title) && /(?:নবী|রাসূল|muhammad|ﷺ)/u.test(doc.clean_title);
+        if (isGeneralNabiQuery && isPersonEventDoc) {
+          specificityAdj -= 0.35;
         }
         if (!/(?:জানাযা|জানাজা)/u.test(question) && /জানাযার?\s*ছালাত/u.test(doc.clean_title)) {
           specificityAdj -= 0.19;
