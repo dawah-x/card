@@ -335,7 +335,8 @@
     ['ফজর', 'ফজরের নামাজ', 'শাফায়'],
     ['ফতোয়া', 'ফিতাওয়া'],
     ['ফিতরা', 'ফেতরা'],
-    ['ফিদইয়া', 'ফিদ্যা'],
+    ['ফিদইয়া', 'ফিদয়া', 'ফিদ্যা', 'fidya', 'fidia'],
+  ['তাকবীর', 'তাক্বীর', 'তাকবির', 'takbir', 'Allahu Akbar'],
     ['ফিরিসতা', 'ফেরেশতা', 'ফেরেসতা'],
     ['বাকারা', 'সূরা বাকারা'],
     ['বিতর', 'বিতির', 'বেতের'],
@@ -437,7 +438,8 @@
     ['হাম্বলি', 'ইমাম আহমদ হাম্বল', 'হাম্বলি মজহব'],
     ['মালিকি', 'ইমাম মালিক', 'মালিকি মজহব'],
     ['হাদিস কুদসি', 'হাদীসে কুদসি', 'কুদসি হাদিস'],
-    ['সুন্নাহ', 'সুন্নাত', 'সুন্নাহ মুঅক্কাদাহ', 'হাদিস'],
+    ['সুন্নাহ', 'সুন্নাত', 'হাদিস'],
+  ['সুন্নাহ মুঅক্কাদাহ', 'সুন্নাহ মুআক্কাদাহ', 'মুঅক্কাদাহ', 'মুআক্কাদাহ', 'muakkadah sunnah', 'confirmed sunnah'],
     ['বিদআত', 'বিদআত কিয়াম', 'নতুন কাজ', 'নতুনত্ব'],
     ['ফাসিদ', 'ফাসিদ কাজ', 'বাতিল'],
     ['মুবাহ', 'মুবাহ কাজ', 'পরিণত'],
@@ -1291,6 +1293,10 @@
     'valo', 'bhalo', 'kharap', 'uchit', 'dorkar', 'proyojon', 'niyom', 'bidhan', 'hukum', 'somporke', 'bishoye',
     'islam', 'islame', 'islamer', 'islamic', 'muslim', 'masala', 'fatwa', 'dalil', 'sahih',
     'please', 'plz', 'pls', 'tell', 'me', 'give', 'ruling', 'allowed', 'permissible', 'valid', 'break', 'breaks', 'broken', 'does', 'during', 'while',
+    // English query filler words
+    'how', 'what', 'when', 'where', 'why', 'which', 'who', 'whose', 'do', 'doing', 'did', 'does', 'doing', 'properly', 'correct', 'correctly', 'right', 'way', 'method', 'steps', 'step', 'proper', 'same', 'like', 'need', 'needed', 'want', 'wants', 'about', 'into', 'over', 'under', 'more', 'most', 'much', 'many', 'such', 'that', 'this', 'these', 'those', 'there', 'here', 'all', 'any', 'some', 'only', 'just', 'also', 'too', 'very', 'well', 'make', 'makes', 'made', 'take', 'takes', 'taken', 'get', 'gets', 'go', 'goes', 'going', 'goal', 'let', 'lets', 'can', 'could', 'should', 'would', 'will', 'shall', 'may', 'might', 'must', 'able', 'ability', 'does', 'doing', 'done', 'doing',
+    // Urdu/Hindustani query filler words
+    'kaise', 'kaisa', 'kaisi', 'karne', 'karne', 'ki', 'ke', 'ka', 'ki', 'ku', 'kya', 'kyaa', 'hai', 'hain', 'hein', 'heye', 'haye', 'tha', 'the', 'ho', 'hota', 'hoti', 'hoga', 'hosi', 'karo', 'karna', 'karni', 'nikale', 'nikaal', 'nikaalna', 'nikaalte', 'seekh', 'seekhna', 'seekhte', 'tareeqa', 'tareeq', 'tareeqah', 'tariqa', 'tariqah', 'tarika', 'sahi', 'sahih', 'saccha', 'sach', 'tariqe', 'parkar', 'parkar', 'kai', 'koi', 'bhi', 'bhii', 'hi', 'he', 'h', 'haan', 'haan', 'nahi', 'naheen', 'nahin', 'agar', 'agar', 'to', 'toh', 'to', 'phir', 'phir', 'lekin', 'lekin', 'par', 'per', 'mein', 'main', 'may', 'main', 'tum', 'tumhara', 'aap', 'aapka', 'unka', 'unke', 'unki', 'kyaa', 'kyun', 'kyoun', 'kab', 'kabhi', 'kabhi', 'ko', 'se', 'ko', 'se', 'jis', 'jis', 'jise', 'jise', 'jo', 'jo', 'jo', 'aur', 'aur', 'v', 'vaya', 'hone', 'hone', 'ho', 'sath', 'sath', 'agar', 'agar', 'thha', 'thaa', 'tha', 'thee', 'the',
   ]);
 
   // Exact surface framing words (NOT passed through stemBn so 'জানতে' never stems to 'জান' and 'দাঁড়িয়ে' never stems to 'দাড়ি'!)
