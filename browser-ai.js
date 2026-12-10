@@ -5214,7 +5214,15 @@
               evidences: [],
               sources: srcCards,
               videos: topVids,
-              follow_ups: topTexts.slice(0, 3).map((x) => summarizeLongHeadline(cleanTitleText(x.t))),
+              follow_ups: (() => {
+                const queryCoreTokensForTop = new Set(
+                  tokenizeFolded(question, true).filter(isCoreToken)
+                );
+                return topTexts.slice(0, 5)
+                  .map((x) => summarizeLongHeadline(cleanTitleText(x.t)))
+                  .filter((s) => s && isSuggestionRelevant(s, queryCoreTokensForTop))
+                  .slice(0, 3);
+              })(),
               confidence: 1.0,
               latency_ms: Math.max(1, Math.round(performance.now() - t0)),
               ask_team_url: `${SITE_URL}/ask.html`,
@@ -6165,8 +6173,9 @@
         if (s.length < 12 || s.length > 135) return false;
         if (s === summarizeLongHeadline(primary.clean_title)) return false;
         if (followUps.includes(s)) return false;
-        // v24.10: Only suggest topics that share core tokens with the query
-        if (queryCoreTokens.size > 0 && !isSuggestionRelevant(s, queryCoreTokens)) return false;
+        // v24.10: Always filter suggestions — reject accusation docs and
+        // require core-token overlap (when core tokens exist) with the query
+        if (!isSuggestionRelevant(s, queryCoreTokens)) return false;
         followUps.push(s);
         return true;
       };
